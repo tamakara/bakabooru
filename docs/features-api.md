@@ -13,7 +13,7 @@ Backend API 使用 `/api` 前缀。除认证初始化、登录和健康检查外
 | 上传任务 | 文件上传、队列状态、失败任务重试和清理；`/api/upload*` |
 | 标签 | 标签列表和查询；`/api/tags` |
 | 模型管理 | 查看、下载和启用一个标签模型及一个 CLIP 模型；`/api/ai/models` |
-| 系统设置 | 标签阈值、重试策略、上传保留和推理并发；`/api/system/settings` |
+| 系统设置 | 标签阈值、重试策略和上传保留；`/api/system/settings` |
 
 搜索条件支持正负标签、关键词、语义文本、图片状态、宽高、文件大小、排序和分页；语义搜索和以图搜图自动使用当前启用的 CLIP 模型。上传接口返回表示文件已进入后台入库队列，不表示图片分析已经完成。
 
@@ -66,6 +66,7 @@ Backend API 使用 `/api` 前缀。除认证初始化、登录和健康检查外
 | `GET` | `/api/ai/models` | 获取模型目录和状态 |
 | `POST` | `/api/ai/models/{id}/download` | 下载模型工件 |
 | `POST` | `/api/ai/models/{id}/enable` | 启用已就绪模型；标签和 CLIP 各允许一个 |
+| `PUT` | `/api/ai/models/{id}/concurrency` | 保存指定模型的推理并发数（1-64） |
 | `GET` | `/api/system/settings` | 获取系统设置 |
 | `GET` | `/api/system/settings/metadata` | 获取设置元数据 |
 | `POST` | `/api/system/settings` | 更新可编辑设置 |
@@ -76,7 +77,7 @@ Backend API 使用 `/api` 前缀。除认证初始化、登录和健康检查外
 
 | 方法 | 路径 | 用途 |
 | --- | --- | --- |
-| `GET` | `/internal/config?keys=inference.concurrency,model.active-clip-id` | 批量读取配置，返回 `{ "values": { "key": "value" } }` |
+| `GET` | `/internal/config?keys=inference.concurrency.<model-id>,model.active-clip-id` | 批量读取配置，返回 `{ "values": { "key": "value" } }` |
 | `GET` | `/internal/config/{key}` | 单键读取，返回相同的 `values` 外层结构 |
 
 ## Model Manager API

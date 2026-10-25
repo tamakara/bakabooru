@@ -38,7 +38,7 @@ docker compose ps
 | `DATA_DIR` | 持久化数据根目录 | `./data` |
 | `REDIS_PASSWORD` | Redis 密码，由 Backend 和 Redis 容器使用 | `bakabooru_password` |
 
-Backend 的服务地址、Worker 调度参数和缩略图规格位于 `backend/src/main/resources/application.yml`；Model Manager 的 Backend 地址、CUDA 和模型缓存目录位于 `model-manager/app/core/settings.py`。标签阈值、分析重试参数、上传任务保留天数和推理并发通过系统设置接口修改，PostgreSQL 持久化、Redis 仅由 Backend 缓存。
+Backend 的服务地址、Worker 调度参数和缩略图规格位于 `backend/src/main/resources/application.yml`；Model Manager 的 Backend 地址、CUDA 和模型缓存目录位于 `model-manager/app/core/settings.py`。标签阈值、分析重试参数和上传任务保留天数通过系统设置接口修改；每个模型的推理并发在模型管理中修改。PostgreSQL 持久化，Redis 仅由 Backend 缓存。CLIP 模型必须在同一 Hugging Face snapshot 中包含 ONNX 权重、processor 和 tokenizer 文件。
 
 Backend 启动时会确保 MinIO bucket 存在并设置为匿名可读，以便浏览器加载图片。MinIO 控制台和 S3 API 端口会映射到宿主机；对外部署时应在防火墙或反向代理层限制这些管理入口。改为私有 bucket 需要同时实现鉴权图片代理或签名 URL。
 

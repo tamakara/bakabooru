@@ -24,8 +24,6 @@ public class Model {
     private String capability;
     @Column(name = "model_type")
     private String modelType;
-    @Column(nullable = false)
-    private String version;
     private Integer dimension;
     @Column(nullable = false)
     private String status;

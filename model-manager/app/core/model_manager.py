@@ -1,6 +1,8 @@
 """模型管理模块 - 负责加载和管理所有AI模型"""
+import json
 import threading
 import time
+from pathlib import Path
 from typing import Any, Optional
 
 import numpy as np
@@ -13,13 +15,15 @@ CLIP_REPO = "Xenova/clip-vit-base-patch32"
 
 MODEL_CATALOG = {
     "camie-tagger-v2": {
-        "name": "Camie Tagger V2", "type": "TAGGER", "version": "1",
+        "name": "Camie Tagger V2", "type": "TAGGER",
         "dimension": None, "capabilities": ["TAGS"], "repo": "Camais03/camie-tagger-v2",
+        "huggingFaceUrl": "https://huggingface.co/Camais03/camie-tagger-v2",
         "files": ["camie-tagger-v2.onnx", "camie-tagger-v2-metadata.json"],
     },
     "clip-vit-base-patch32": {
-        "name": "CLIP ViT-B/32", "type": "CLIP", "version": "1",
+        "name": "CLIP ViT-B/32", "type": "CLIP",
         "dimension": 512, "capabilities": ["IMAGE_EMBEDDING", "TEXT_EMBEDDING"], "repo": CLIP_REPO,
+        "huggingFaceUrl": "https://huggingface.co/Xenova/clip-vit-base-patch32",
         "files": [
             "onnx/text_model.onnx", "onnx/vision_model.onnx",
             "preprocessor_config.json", "tokenizer_config.json", "vocab.json", "merges.txt",
@@ -75,7 +79,9 @@ class ModelManager:
         if definition is None:
             raise ValueError(f"Unknown model: {model_id}")
         loaded = self._camie_tagger is not None if definition["type"] == "TAGGER" else (
-            self._clip_text_session is not None and self._clip_vision_session is not None
+            self._clip_text_session is not None
+            and self._clip_vision_session is not None
+            and self._clip_processor is not None
         )
         if not loaded:
             raise RuntimeError(f"Model {model_id} was not initialized at startup")
@@ -90,7 +96,7 @@ class ModelManager:
             state = self._download_states.get(model_id)
             if state is None:
                 state = "READY" if self._is_initialized(model_id) else (
-                    "RESTART_REQUIRED" if self.artifact_ready(model_id) else "NOT_INSTALLED"
+                    "RESTART_REQUIRED" if self.artifact_ready(model_id) else self.artifact_state(model_id)
                 )
             item = {"id": model_id, **{k: v for k, v in definition.items() if k not in ("repo", "files")},
                     "artifactState": state}
@@ -103,13 +109,19 @@ class ModelManager:
         definition = MODEL_CATALOG[model_id]
         if definition["type"] == "TAGGER":
             return self._camie_tagger is not None
-        return self._clip_text_session is not None and self._clip_vision_session is not None
+        return (self._clip_text_session is not None
+                and self._clip_vision_session is not None
+                and self._clip_processor is not None)
 
     def artifact_ready(self, model_id: str) -> bool:
         definition = MODEL_CATALOG.get(model_id)
         if not definition:
             return False
         cache = settings.MODEL_CACHE_DIR
+        if definition["type"] == "CLIP":
+            snapshots = cache.glob("models--Xenova--clip-vit-base-patch32/snapshots/*")
+            return any(snapshot.is_dir() and all((snapshot / filename).is_file() for filename in definition["files"])
+                       for snapshot in snapshots)
         def exists(filename: str) -> bool:
             normalized = filename.replace("\\", "/").lstrip("/")
             return any(
@@ -119,6 +131,28 @@ class ModelManager:
                 if path.is_file()
             )
         return all(exists(filename) for filename in definition["files"])
+
+    def artifact_state(self, model_id: str) -> str:
+        definition = MODEL_CATALOG[model_id]
+        cache = settings.MODEL_CACHE_DIR
+        if definition["type"] == "CLIP":
+            snapshots = list(cache.glob("models--Xenova--clip-vit-base-patch32/snapshots/*"))
+            present = max((sum((snapshot / filename).is_file() for filename in definition["files"])
+                           for snapshot in snapshots if snapshot.is_dir()), default=0)
+            if present == len(definition["files"]): return "READY"
+            if present: return "PARTIAL"
+            return "NOT_INSTALLED"
+        present = 0
+        for filename in definition["files"]:
+            normalized = filename.replace("\\", "/").lstrip("/")
+            if any(path.name == normalized or path.as_posix().replace("\\", "/").endswith("/" + normalized)
+                   for path in cache.rglob("*") if path.is_file()):
+                present += 1
+        if present == len(definition["files"]):
+            return "READY"
+        if present:
+            return "PARTIAL"
+        return "NOT_INSTALLED"
 
     def start_download(self, model_id: str) -> dict[str, Any]:
         if model_id not in MODEL_CATALOG:
@@ -134,12 +168,18 @@ class ModelManager:
 
     def _download(self, model_id: str) -> None:
         try:
-            from huggingface_hub import hf_hub_download
+            from huggingface_hub import hf_hub_download, snapshot_download
             definition = MODEL_CATALOG[model_id]
             settings.MODEL_CACHE_DIR.mkdir(parents=True, exist_ok=True)
-            for filename in definition["files"]:
-                hf_hub_download(repo_id=definition["repo"], filename=filename,
-                                 cache_dir=str(settings.MODEL_CACHE_DIR))
+            if definition["type"] == "CLIP":
+                snapshot_download(repo_id=definition["repo"], allow_patterns=definition["files"],
+                                  cache_dir=str(settings.MODEL_CACHE_DIR))
+            else:
+                for filename in definition["files"]:
+                    hf_hub_download(repo_id=definition["repo"], filename=filename,
+                                    cache_dir=str(settings.MODEL_CACHE_DIR))
+            if not self.artifact_ready(model_id):
+                raise RuntimeError("Download completed but required model files are still missing")
             self._download_states[model_id] = "RESTART_REQUIRED"
             self._download_errors.pop(model_id, None)
         except Exception as error:
@@ -163,6 +203,8 @@ class ModelManager:
                     self._load_camie_tagger(local_only=True)
                 if self.artifact_ready("clip-vit-base-patch32"):
                     self._load_clip(local_only=True)
+                elif self.artifact_state("clip-vit-base-patch32") == "PARTIAL":
+                    self.start_download("clip-vit-base-patch32")
                 self._ready = True
                 elapsed = time.time() - start
                 initialized = [item["id"] for item in self.catalog() if item["artifactState"] == "READY"]
@@ -216,47 +258,64 @@ class ModelManager:
     def _load_clip(self, local_only: bool = False):
         """加载 CLIP 模型（使用 ONNX Runtime 加速）"""
         import onnxruntime as ort
-        from huggingface_hub import hf_hub_download
-        from transformers import CLIPProcessor
+        from huggingface_hub import snapshot_download
+        from transformers import CLIPImageProcessor, CLIPProcessor, CLIPTokenizer
 
         print(f"正在加载 CLIP ONNX 模型: {CLIP_REPO}...")
         cache_dir = str(settings.MODEL_CACHE_DIR)
 
-        # 下载 ONNX 模型文件
-        text_model_path = hf_hub_download(
+        snapshot = snapshot_download(
             repo_id=CLIP_REPO,
-            filename="onnx/text_model.onnx",
-            cache_dir=cache_dir, local_files_only=local_only
+            allow_patterns=MODEL_CATALOG["clip-vit-base-patch32"]["files"],
+            cache_dir=cache_dir,
+            local_files_only=local_only,
         )
-        vision_model_path = hf_hub_download(
-            repo_id=CLIP_REPO,
-            filename="onnx/vision_model.onnx",
-            cache_dir=cache_dir, local_files_only=local_only
-        )
+        text_model_path = str(Path(snapshot) / "onnx/text_model.onnx")
+        vision_model_path = str(Path(snapshot) / "onnx/vision_model.onnx")
 
-        # 创建 ONNX 会话
+        clip_processor = self._create_clip_processor(snapshot, local_only)
+
+        # Only publish the model after both sessions and the processor initialize.
         sess_options = ort.SessionOptions()
         sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-        self._clip_text_session = ort.InferenceSession(
+        clip_text_session = ort.InferenceSession(
             text_model_path,
             sess_options=sess_options,
             providers=self._ort_providers
         )
-        self._clip_vision_session = ort.InferenceSession(
+        clip_vision_session = ort.InferenceSession(
             vision_model_path,
             sess_options=sess_options,
             providers=self._ort_providers
         )
 
-        # 处理器文件与 ONNX 权重来自同一仓库，保证下载和运行时来源一致。
-        self._clip_processor = CLIPProcessor.from_pretrained(
-            CLIP_REPO,
-            cache_dir=cache_dir, local_files_only=local_only,
-        )
+        self._clip_text_session = clip_text_session
+        self._clip_vision_session = clip_vision_session
+        self._clip_processor = clip_processor
 
-        active_provider = self._clip_text_session.get_providers()[0]
+        active_provider = clip_text_session.get_providers()[0]
         print(f"CLIP ONNX 模型加载完成，使用: {active_provider}")
+
+    @staticmethod
+    def _create_clip_processor(snapshot: str | Path, local_only: bool = True) -> Any:
+        from transformers import CLIPImageProcessor, CLIPProcessor, CLIPTokenizer
+
+        processor_config_path = Path(snapshot) / "preprocessor_config.json"
+        processor_config = json.loads(processor_config_path.read_text(encoding="utf-8"))
+        image_processor_keys = {
+            "do_resize", "size", "resample", "do_center_crop", "crop_size",
+            "do_rescale", "rescale_factor", "do_normalize", "do_convert_rgb", "image_mean", "image_std",
+        }
+        image_processor_config = {
+            key: value for key, value in processor_config.items() if key in image_processor_keys
+        }
+        image_processor = CLIPImageProcessor(**image_processor_config)
+        tokenizer = CLIPTokenizer.from_pretrained(str(snapshot), local_files_only=local_only)
+        return CLIPProcessor(
+            image_processor=image_processor,
+            tokenizer=tokenizer,
+        )
 
     def _load_camie_tagger(self, local_only: bool = False):
         """加载 CamieTagger"""

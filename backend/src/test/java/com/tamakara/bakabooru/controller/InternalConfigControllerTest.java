@@ -25,22 +25,23 @@ class InternalConfigControllerTest {
 
     @Test
     void batchReturnsUnifiedValuesObject() {
-        when(settings.getValue(SettingService.INFERENCE_CONCURRENCY, "1")).thenReturn("2");
+        String key = "inference.concurrency.clip-vit-base-patch32";
+        when(settings.getModelConcurrencyValue("clip-vit-base-patch32")).thenReturn("2");
         when(settings.getValue(SettingService.ACTIVE_CLIP, "")).thenReturn("clip-vit-base-patch32");
 
         assertEquals(Map.of("values", Map.of(
-                SettingService.INFERENCE_CONCURRENCY, "2",
+                key, "2",
                 SettingService.ACTIVE_CLIP, "clip-vit-base-patch32")),
-                controller.getMany("inference.concurrency,model.active-clip-id"));
-        verify(settings).getValue(SettingService.INFERENCE_CONCURRENCY, "1");
+                controller.getMany(key + ",model.active-clip-id"));
+        verify(settings).getModelConcurrencyValue("clip-vit-base-patch32");
         verify(settings).getValue(SettingService.ACTIVE_CLIP, "");
     }
 
     @Test
     void singleKeyUsesSameResponseShape() {
-        when(settings.getValue(SettingService.INFERENCE_CONCURRENCY, "1")).thenReturn("1");
-        assertEquals(Map.of("values", Map.of(SettingService.INFERENCE_CONCURRENCY, "1")),
-                controller.get(SettingService.INFERENCE_CONCURRENCY));
+        String key = "inference.concurrency.clip-vit-base-patch32";
+        when(settings.getModelConcurrencyValue("clip-vit-base-patch32")).thenReturn("1");
+        assertEquals(Map.of("values", Map.of(key, "1")), controller.get(key));
     }
 
     @Test

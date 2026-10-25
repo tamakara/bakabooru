@@ -18,7 +18,7 @@ router = APIRouter(prefix="/v1/embeddings", tags=["embeddings"])
 )
 async def text_embedding(body: TextEmbeddingRequest) -> TextEmbeddingResponse:
     try:
-        async with inference_slot():
+        async with inference_slot(body.model_id, "CLIP"):
             embedding = embedding_service.text(body.query.strip(), body.model_id)
         return TextEmbeddingResponse(text=body.query.strip(), embedding=embedding, model_id=body.model_id)
     except Exception as error:
@@ -32,7 +32,7 @@ async def text_embedding(body: TextEmbeddingRequest) -> TextEmbeddingResponse:
 async def image_embedding(file: UploadFile = File(...), model_id: str = "clip-vit-base-patch32") -> ImageEmbeddingResponse:
     try:
         content = await file.read()
-        async with inference_slot():
+        async with inference_slot(model_id, "CLIP"):
             embedding = embedding_service.image_bytes(content, model_id)
         return ImageEmbeddingResponse(embedding=embedding, model_id=model_id)
     except Exception as error:
@@ -42,7 +42,7 @@ async def image_embedding(file: UploadFile = File(...), model_id: str = "clip-vi
 @router.post("/image", response_model=ImageEmbeddingResponse)
 async def image_object_embedding(body: ImageEmbeddingRequest) -> ImageEmbeddingResponse:
     try:
-        async with inference_slot():
+        async with inference_slot(body.model_id, "CLIP"):
             embedding = embedding_service.image_object(body.object_name, body.model_id)
         return ImageEmbeddingResponse(embedding=embedding, model_id=body.model_id)
     except Exception as error:

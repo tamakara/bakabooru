@@ -20,7 +20,7 @@ public class SettingService {
     public static final String ANALYSIS_RETRY_BASE_DELAY_SECONDS = "analysis.retry-base-delay-seconds";
     public static final String ANALYSIS_RETRY_MAX_DELAY_SECONDS = "analysis.retry-max-delay-seconds";
     public static final String UPLOAD_COMPLETED_RETENTION_DAYS = "upload.completed-retention-days";
-    public static final String INFERENCE_CONCURRENCY = "inference.concurrency";
+    public static final String INFERENCE_CONCURRENCY_PREFIX = "inference.concurrency.";
     public static final String ACTIVE_TAGGER = "model.active-tagger-id";
     public static final String ACTIVE_CLIP = "model.active-clip-id";
     public static final String BOOTSTRAP_DATABASE_URL = "bootstrap.database-url";
@@ -31,8 +31,7 @@ public class SettingService {
             ANALYSIS_MAX_ATTEMPTS,
             ANALYSIS_RETRY_BASE_DELAY_SECONDS,
             ANALYSIS_RETRY_MAX_DELAY_SECONDS,
-            UPLOAD_COMPLETED_RETENTION_DAYS,
-            INFERENCE_CONCURRENCY
+            UPLOAD_COMPLETED_RETENTION_DAYS
     );
 
     private final SettingRepository settingRepository;
@@ -43,8 +42,7 @@ public class SettingService {
                 new SettingDefinitionDto(ANALYSIS_MAX_ATTEMPTS, "AI max attempts", "integer", "5", "HOT", false, "Maximum AI attempts"),
                 new SettingDefinitionDto(ANALYSIS_RETRY_BASE_DELAY_SECONDS, "AI retry base delay", "integer", "30", "HOT", false, "Base retry delay seconds"),
                 new SettingDefinitionDto(ANALYSIS_RETRY_MAX_DELAY_SECONDS, "AI retry max delay", "integer", "1800", "HOT", false, "Maximum retry delay seconds"),
-                new SettingDefinitionDto(UPLOAD_COMPLETED_RETENTION_DAYS, "Upload retention", "integer", "7", "HOT", false, "Completed upload retention days"),
-                new SettingDefinitionDto(INFERENCE_CONCURRENCY, "Inference concurrency", "integer", "1", "HOT", false, "Maximum concurrent inference requests")
+                new SettingDefinitionDto(UPLOAD_COMPLETED_RETENTION_DAYS, "Upload retention", "integer", "7", "HOT", false, "Completed upload retention days")
         );
     }
 
@@ -163,16 +161,49 @@ public class SettingService {
         long retryBaseDelay = parseLong(settings, ANALYSIS_RETRY_BASE_DELAY_SECONDS);
         long retryMaxDelay = parseLong(settings, ANALYSIS_RETRY_MAX_DELAY_SECONDS);
         long retentionDays = parseLong(settings, UPLOAD_COMPLETED_RETENTION_DAYS);
-        int inferenceConcurrency = parseInt(settings, INFERENCE_CONCURRENCY);
 
         requireRange(TAG_THRESHOLD, threshold, 0, 1);
         requireRange(ANALYSIS_MAX_ATTEMPTS, maxAttempts, 1, 20);
         requireRange(ANALYSIS_RETRY_BASE_DELAY_SECONDS, retryBaseDelay, 1, 3600);
         requireRange(UPLOAD_COMPLETED_RETENTION_DAYS, retentionDays, 1, 365);
-        requireRange(INFERENCE_CONCURRENCY, inferenceConcurrency, 1, 64);
         if (retryMaxDelay < retryBaseDelay) {
             throw new IllegalArgumentException(ANALYSIS_RETRY_MAX_DELAY_SECONDS
                     + " must be greater than or equal to " + ANALYSIS_RETRY_BASE_DELAY_SECONDS);
+        }
+    }
+
+    public static String concurrencyKey(String modelId) {
+        if (modelId == null || !modelId.matches("[A-Za-z0-9._-]+")) throw new IllegalArgumentException("Invalid model id");
+        return INFERENCE_CONCURRENCY_PREFIX + modelId;
+    }
+
+    public int getModelConcurrency(String modelId) {
+        return parseConcurrency(getValue(concurrencyKey(modelId), "1"), concurrencyKey(modelId));
+    }
+
+    @Transactional(readOnly = true)
+    public String getModelConcurrencyValue(String modelId) {
+        String key = concurrencyKey(modelId);
+        return getValue(key, "1");
+    }
+
+    @Transactional
+    public void updateModelConcurrency(String modelId, String value) {
+        String key = concurrencyKey(modelId);
+        int parsed = parseConcurrency(value, key);
+        Setting setting = settingRepository.findById(key).orElseGet(() -> new Setting(key, String.valueOf(parsed)));
+        setting.setValue(String.valueOf(parsed));
+        settingRepository.save(setting);
+        evictAfterCommit(Set.of(key));
+    }
+
+    private int parseConcurrency(String value, String key) {
+        try {
+            int parsed = Integer.parseInt(value);
+            if (parsed < 1 || parsed > 64) throw new IllegalArgumentException(key + " must be between 1 and 64");
+            return parsed;
+        } catch (NumberFormatException error) {
+            throw new IllegalArgumentException(key + " must be an integer", error);
         }
     }
 
@@ -239,6 +270,10 @@ public class SettingService {
         }
 
         settingRepository.saveAll(existingSettings);
+        evictAfterCommit(keys);
+    }
+
+    private void evictAfterCommit(Set<String> keys) {
         Runnable evict = () -> keys.forEach(key -> {
             try { redisTemplate.delete(cacheKey(key)); }
             catch (RuntimeException ignored) { /* A later cache miss will read the committed database value. */ }

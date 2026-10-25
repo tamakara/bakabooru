@@ -13,7 +13,6 @@ import java.util.*;
 @RequiredArgsConstructor
 public class InternalConfigController {
     private static final Set<String> ALLOWED_KEYS = Set.of(
-            SettingService.INFERENCE_CONCURRENCY,
             SettingService.TAG_THRESHOLD,
             SettingService.ANALYSIS_MAX_ATTEMPTS,
             SettingService.ANALYSIS_RETRY_BASE_DELAY_SECONDS,
@@ -45,7 +44,9 @@ public class InternalConfigController {
 
     private Map<String, Map<String, String>> valuesResponse(List<String> keys) {
         Map<String, String> values = new LinkedHashMap<>();
-        keys.forEach(key -> values.put(key, settingService.getValue(key, defaultValue(key))));
+        keys.forEach(key -> values.put(key, key.startsWith(SettingService.INFERENCE_CONCURRENCY_PREFIX)
+                ? settingService.getModelConcurrencyValue(key.substring(SettingService.INFERENCE_CONCURRENCY_PREFIX.length()))
+                : settingService.getValue(key, defaultValue(key))));
         return Map.of("values", values);
     }
 
@@ -55,11 +56,14 @@ public class InternalConfigController {
         if (SettingService.ANALYSIS_RETRY_BASE_DELAY_SECONDS.equals(key)) return "30";
         if (SettingService.ANALYSIS_RETRY_MAX_DELAY_SECONDS.equals(key)) return "1800";
         if (SettingService.UPLOAD_COMPLETED_RETENTION_DAYS.equals(key)) return "7";
-        if (SettingService.INFERENCE_CONCURRENCY.equals(key)) return "1";
+        if (key.startsWith(SettingService.INFERENCE_CONCURRENCY_PREFIX)) return "1";
         return "";
     }
 
     private void validateKey(String key) {
-        if (!ALLOWED_KEYS.contains(key)) throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown config key");
+        if (!ALLOWED_KEYS.contains(key) && !(key.startsWith(SettingService.INFERENCE_CONCURRENCY_PREFIX)
+                && key.length() > SettingService.INFERENCE_CONCURRENCY_PREFIX.length()
+                && key.substring(SettingService.INFERENCE_CONCURRENCY_PREFIX.length()).matches("[A-Za-z0-9._-]+")))
+            throw new ResponseStatusException(HttpStatus.NOT_FOUND, "Unknown config key");
     }
 }

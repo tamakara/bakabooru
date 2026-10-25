@@ -345,9 +345,15 @@ const getTagColor = (type: string) => {
 </script>
 
 <template>
-  <n-modal :show="show" @update:show="(v: boolean) => emit('update:show', v)" class="!m-0 !p-0" :auto-focus="false">
-    <div class="flex flex-col w-screen h-screen bg-black text-white overflow-hidden">
-
+  <n-modal
+    :show="show"
+    @update:show="(v: boolean) => emit('update:show', v)"
+    :auto-focus="false"
+    esc-to-close
+    :mask-closable="true"
+  >
+    <div class="w-[90vw] h-[90vh] box-border flex min-h-0 min-w-0 flex-col overflow-hidden bg-black text-white">
+      
       <!-- Content Area -->
       <div
           class="flex-1 flex flex-col lg:flex-row w-full h-full lg:overflow-hidden overflow-y-auto custom-scrollbar relative">

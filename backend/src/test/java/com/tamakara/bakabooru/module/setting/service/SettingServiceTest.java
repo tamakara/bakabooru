@@ -58,4 +58,17 @@ class SettingServiceTest {
         assertEquals("0.9", setting.getValue());
         verify(redis).delete("bakabooru:setting:analysis.tag-threshold");
     }
+
+    @Test
+    void modelConcurrencyUsesPerModelKeyAndValidatesRange() {
+        String key = SettingService.concurrencyKey("clip-vit-base-patch32");
+        when(repository.findById(key)).thenReturn(Optional.empty());
+
+        service.updateModelConcurrency("clip-vit-base-patch32", "8");
+
+        verify(repository).save(argThat(setting -> key.equals(setting.getKey()) && "8".equals(setting.getValue())));
+        verify(redis).delete("bakabooru:setting:" + key);
+        org.junit.jupiter.api.Assertions.assertThrows(IllegalArgumentException.class,
+                () -> service.updateModelConcurrency("clip-vit-base-patch32", "65"));
+    }
 }

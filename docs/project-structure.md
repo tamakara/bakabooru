@@ -23,7 +23,7 @@ backend/src/main/java/com/tamakara/bakabooru/
 │   └── ImageAnalysisController.java  # 图片分析和重试接口
 ├── module/image/                     # 图片、标签实体及其仓储、Mapper 和服务
 ├── module/analysis/                  # 分析 DTO、AnalysisJob、Worker 和任务服务
-├── module/model/                     # Model、ModelManagerClient 和向量服务
+├── module/model/                     # 模型目录、启用状态、每模型并发配置、ModelManagerClient 和向量服务
 ├── module/search/                    # 搜索编排和搜索 DTO
 ├── module/upload/                    # 上传任务和入库 Worker
 ├── module/setting/                   # 设置实体、仓储、校验与 Backend 内部 Redis 缓存
@@ -37,7 +37,7 @@ backend/src/main/java/com/tamakara/bakabooru/
 - Controller 只负责 HTTP 参数、响应和状态码；业务流程放在对应模块服务中。
 - `module.image` 不负责模型分析；分析任务通过 `module.analysis` 入队。
 - `module.analysis` 可以依赖图片实体和 Model Manager 客户端，但图片 CRUD 不依赖分析服务。
-- `module.model` 负责模型目录、远程推理客户端和向量生成，不负责图片任务状态。
+- `module.model` 负责模型目录、启用状态、每模型推理并发配置、远程推理客户端和向量生成，不负责图片任务状态。
 - 外部 API 路径、数据库表和 JSON 字段由接口与迁移共同约束，重命名时需要兼容性评估。
 
 ## 本地验证

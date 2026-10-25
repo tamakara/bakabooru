@@ -41,7 +41,6 @@ erDiagram
         text id PK
         text model_type
         text status
-        text version
     }
     ai_jobs {
         bigint id PK
@@ -89,7 +88,7 @@ erDiagram
 
 ### `ai_models`
 
-模型目录和工件状态。`id` 是模型标识，`version` 是模型版本，`model_type` 当前为 `TAGGER` 或 `CLIP`。`status` 为 `NOT_INSTALLED`、`DOWNLOADING`、`RESTART_REQUIRED`、`READY` 或 `FAILED`。模型工件位置、下载地址、校验和及预处理参数分别保存于 `artifact_object`、`download_url`、`artifact_sha256` 和 `preprocessing_json`。
+模型目录和工件状态。`id` 是模型标识，`model_type` 当前为 `TAGGER` 或 `CLIP`。`status` 为 `NOT_INSTALLED`、`PARTIAL`、`DOWNLOADING`、`RESTART_REQUIRED`、`READY` 或 `FAILED`。模型工件位置、下载地址、校验和及预处理参数分别保存于 `artifact_object`、`download_url`、`artifact_sha256` 和 `preprocessing_json`。
 
 ### `ai_jobs`
 
@@ -101,7 +100,7 @@ erDiagram
 
 ### `system_settings`
 
-键值形式的系统设置表，主键为 `setting_key`。当前运行时键包括 `analysis.tag-threshold`、`analysis.max-attempts`、`analysis.retry-base-delay-seconds`、`analysis.retry-max-delay-seconds`、`upload.completed-retention-days`、`inference.concurrency`、`model.active-tagger-id` 和 `model.active-clip-id`。Redis 只由 Backend 缓存这些值，数据库仍是事实来源；缓存失效后由 Backend 回源并回填。Model Manager 只调用 Backend 内部配置接口，不感知 Redis。
+键值形式的系统设置表，主键为 `setting_key`。当前运行时键包括 `analysis.tag-threshold`、`analysis.max-attempts`、`analysis.retry-base-delay-seconds`、`analysis.retry-max-delay-seconds`、`upload.completed-retention-days`、`inference.concurrency.<model-id>`、`model.active-tagger-id` 和 `model.active-clip-id`。Redis 只由 Backend 缓存这些值，数据库仍是事实来源；缓存失效后由 Backend 回源并回填。Model Manager 只调用 Backend 内部配置接口，不感知 Redis。
 
 ## 一致性与生命周期
 

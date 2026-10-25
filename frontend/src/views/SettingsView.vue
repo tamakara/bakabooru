@@ -12,6 +12,7 @@ import {
   NInput,
   NInputNumber,
   NScrollbar,
+  NSelect,
   NSpace,
   NSpin,
   NTag,
@@ -26,7 +27,6 @@ type SettingsForm = {
   'analysis.retry-base-delay-seconds': number | null
   'analysis.retry-max-delay-seconds': number | null
   'upload.completed-retention-days': number | null
-  'inference.concurrency': number | null
 }
 
 const defaults = {
@@ -34,8 +34,7 @@ const defaults = {
   'analysis.max-attempts': 5,
   'analysis.retry-base-delay-seconds': 30,
   'analysis.retry-max-delay-seconds': 1800,
-  'upload.completed-retention-days': 7,
-  'inference.concurrency': 1
+  'upload.completed-retention-days': 7
 } satisfies SettingsForm
 
 const message = useMessage()
@@ -43,6 +42,9 @@ const queryClient = useQueryClient()
 const settingsForm = ref<SettingsForm>({ ...defaults })
 const passwordForm = ref({ password: '', confirmPassword: '' })
 const downloadingModelId = ref<string | null>(null)
+const modelConcurrency = ref<Record<string, number>>({})
+const selectedTaggerId = ref<string | null>(null)
+const selectedClipId = ref<string | null>(null)
 
 const settingsQuery = useQuery({
   queryKey: ['settings'],
@@ -69,8 +71,7 @@ watch(settingsQuery.data, value => {
     'analysis.max-attempts': numberSetting(value['analysis.max-attempts'], defaults['analysis.max-attempts']),
     'analysis.retry-base-delay-seconds': numberSetting(value['analysis.retry-base-delay-seconds'], defaults['analysis.retry-base-delay-seconds']),
     'analysis.retry-max-delay-seconds': numberSetting(value['analysis.retry-max-delay-seconds'], defaults['analysis.retry-max-delay-seconds']),
-    'upload.completed-retention-days': numberSetting(value['upload.completed-retention-days'], defaults['upload.completed-retention-days']),
-    'inference.concurrency': numberSetting(value['inference.concurrency'], defaults['inference.concurrency'])
+    'upload.completed-retention-days': numberSetting(value['upload.completed-retention-days'], defaults['upload.completed-retention-days'])
   }
 }, { immediate: true })
 
@@ -86,8 +87,7 @@ function validateSettings() {
     'analysis.max-attempts',
     'analysis.retry-base-delay-seconds',
     'analysis.retry-max-delay-seconds',
-    'upload.completed-retention-days',
-    'inference.concurrency'
+    'upload.completed-retention-days'
   ]
   if (numericKeys.some(key => form[key] === null || !Number.isFinite(Number(form[key])))) {
     message.error('请填写完整的数值设置')
@@ -123,7 +123,30 @@ function saveSettings() {
 
 const tagModels = computed(() => (modelsQuery.data.value ?? []).filter(model => model.type === 'TAGGER'))
 const clipModels = computed(() => (modelsQuery.data.value ?? []).filter(model => model.type === 'CLIP'))
-const modelGroups = computed(() => [...tagModels.value, ...clipModels.value])
+const selectedTagger = computed(() => tagModels.value.find(model => model.id === selectedTaggerId.value) ?? null)
+const selectedClip = computed(() => clipModels.value.find(model => model.id === selectedClipId.value) ?? null)
+const modelGroups = computed(() => [
+  { title: '标签模型', models: tagModels.value, selectedId: selectedTaggerId, selectedModel: selectedTagger },
+  { title: 'CLIP 模型', models: clipModels.value, selectedId: selectedClipId, selectedModel: selectedClip }
+].filter(group => group.models.length > 0))
+
+watch(modelsQuery.data, models => {
+  const taggers = (models ?? []).filter(model => model.type === 'TAGGER')
+  const clips = (models ?? []).filter(model => model.type === 'CLIP')
+  if (!taggers.some(model => model.id === selectedTaggerId.value)) {
+    selectedTaggerId.value = taggers.find(model => model.enabled)?.id ?? taggers[0]?.id ?? null
+  }
+  if (!clips.some(model => model.id === selectedClipId.value)) {
+    selectedClipId.value = clips.find(model => model.enabled)?.id ?? clips[0]?.id ?? null
+  }
+  for (const model of models ?? []) {
+    if (modelConcurrency.value[model.id] === undefined) modelConcurrency.value[model.id] = model.concurrency ?? 1
+  }
+}, { immediate: true })
+
+function setModelConcurrency(id: string, value: number | null) {
+  if (value !== null) modelConcurrency.value[id] = value
+}
 
 const modelMutation = useMutation({
   mutationFn: (id: string) => modelManagerApi.download(id),
@@ -143,6 +166,16 @@ function downloadModel(id: string) {
   modelMutation.mutate(id)
 }
 
+const concurrencyMutation = useMutation({
+  mutationFn: ({ id, value }: { id: string, value: number }) => modelManagerApi.updateConcurrency(id, value),
+  onSuccess: async model => {
+    modelConcurrency.value[model.id] = model.concurrency ?? 1
+    await queryClient.invalidateQueries({ queryKey: ['models'] })
+    message.success('模型并发数已保存')
+  },
+  onError: (error: unknown) => message.error(errorMessage(error, '保存模型并发数失败'))
+})
+
 const enableModelMutation = useMutation({
   mutationFn: modelManagerApi.enable,
   onSuccess: async () => {
@@ -156,6 +189,7 @@ function modelStatusLabel(model: ModelDto) {
   if (model.artifactState === 'READY') return '已就绪'
   if (model.artifactState === 'RESTART_REQUIRED') return '已下载，重启后可用'
   if (model.artifactState === 'DOWNLOADING') return '下载中'
+  if (model.artifactState === 'PARTIAL') return '部分下载'
   if (model.artifactState === 'FAILED') return '下载失败'
   return '未下载'
 }
@@ -164,6 +198,7 @@ function modelStatusType(model: ModelDto): 'success' | 'info' | 'warning' | 'err
   if (model.artifactState === 'READY') return 'success'
   if (model.artifactState === 'RESTART_REQUIRED') return 'warning'
   if (model.artifactState === 'DOWNLOADING') return 'info'
+  if (model.artifactState === 'PARTIAL') return 'warning'
   if (model.artifactState === 'FAILED') return 'error'
   return 'default'
 }
@@ -229,23 +264,6 @@ function updatePassword() {
         </template>
       </n-card>
 
-      <n-card size="small" title="推理设置">
-        <n-spin :show="settingsQuery.isLoading.value">
-          <n-form :model="settingsForm" label-placement="top" size="medium">
-            <div class="grid grid-cols-1 gap-x-5 sm:grid-cols-2">
-              <n-form-item label="推理并发数" path="inference.concurrency">
-                <n-input-number v-model:value="settingsForm['inference.concurrency']" :min="1" :max="64" :precision="0" class="w-full" placeholder="1" />
-              </n-form-item>
-            </div>
-          </n-form>
-        </n-spin>
-        <template #footer>
-          <n-space justify="end">
-            <n-button type="primary" :loading="updateSettingsMutation.isPending.value" @click="saveSettings">保存设置</n-button>
-          </n-space>
-        </template>
-      </n-card>
-
       <n-alert v-if="modelsQuery.isError.value" type="error" title="模型列表加载失败">
         <div class="flex flex-wrap items-center justify-between gap-3">
           <span>无法获取 AI 模型状态。</span>
@@ -255,28 +273,65 @@ function updatePassword() {
 
       <n-card size="small" title="模型管理">
         <n-spin :show="modelsQuery.isLoading.value">
-          <div v-if="modelGroups.length" class="divide-y divide-gray-100 dark:divide-gray-800">
-            <div v-for="model in modelGroups" :key="model.id" class="flex min-h-16 flex-wrap items-center justify-between gap-3 py-3 first:pt-0 last:pb-0">
-              <div class="min-w-0 flex-1">
-                <div class="truncate text-sm font-medium">{{ model.name }}</div>
-                <div class="text-xs text-gray-500">{{ model.type === 'TAGGER' ? '标签模型' : 'CLIP 模型' }} · 版本 {{ model.version }}<span v-if="model.dimension"> · {{ model.dimension }} 维</span></div>
-              </div>
-              <n-space align="center" size="small">
-                <n-tag size="small" :type="modelStatusType(model)">{{ modelStatusLabel(model) }}</n-tag>
-                <n-tag v-if="model.enabled" size="small" type="success">当前启用</n-tag>
-                <n-button v-else-if="model.artifactState === 'READY'" size="small" :loading="enableModelMutation.isPending.value" @click="enableModelMutation.mutate(model.id)">启用</n-button>
-                <n-button
-                  v-if="model.artifactState === 'NOT_INSTALLED' || model.artifactState === 'FAILED'"
-                  size="small"
-                  :loading="downloadingModelId === model.id"
-                  :disabled="modelMutation.isPending.value && downloadingModelId !== model.id"
-                  @click="downloadModel(model.id)"
+          <div v-if="modelGroups.length" class="space-y-6">
+            <section v-for="group in modelGroups" :key="group.title" class="space-y-3">
+              <h3 class="text-sm font-medium">{{ group.title }}</h3>
+              <n-select
+                v-model:value="group.selectedId.value"
+                :options="group.models.map(model => ({ label: model.name, value: model.id }))"
+                :placeholder="`选择${group.title}`"
+              />
+              <template v-if="group.selectedModel.value">
+                <a
+                  v-if="group.selectedModel.value.huggingFaceUrl"
+                  :href="group.selectedModel.value.huggingFaceUrl"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="block w-fit text-xs text-blue-600 hover:underline dark:text-blue-400"
                 >
-                  {{ model.artifactState === 'FAILED' ? '重试下载' : '下载' }}
-                </n-button>
-              </n-space>
-              <div v-if="model.errorMessage" class="basis-full break-words text-xs text-red-500">{{ model.errorMessage }}</div>
-            </div>
+                  Hugging Face 模型页
+                </a>
+                <div class="grid grid-cols-1 items-end gap-3 sm:grid-cols-[minmax(10rem,1fr)_9rem_auto]">
+                  <n-form-item label="状态" :show-feedback="false" class="mb-0 min-w-0">
+                    <div class="flex min-h-9 flex-wrap items-center gap-2">
+                      <n-tag size="small" :type="modelStatusType(group.selectedModel.value)">{{ modelStatusLabel(group.selectedModel.value) }}</n-tag>
+                      <n-tag v-if="group.selectedModel.value.enabled" size="small" type="success">当前启用</n-tag>
+                    </div>
+                  </n-form-item>
+                  <n-form-item label="推理并发数" :show-feedback="false" class="mb-0">
+                    <n-input-number
+                      :value="modelConcurrency[group.selectedModel.value.id] ?? group.selectedModel.value.concurrency"
+                      :min="1"
+                      :max="64"
+                      :precision="0"
+                      class="w-full"
+                      @update:value="value => setModelConcurrency(group.selectedModel.value!.id, value)"
+                    />
+                  </n-form-item>
+                  <div class="flex min-h-9 items-center gap-2">
+                    <n-button
+                      size="medium"
+                      :loading="concurrencyMutation.isPending.value"
+                      @click="concurrencyMutation.mutate({ id: group.selectedModel.value.id, value: modelConcurrency[group.selectedModel.value.id] ?? group.selectedModel.value.concurrency })"
+                    >保存</n-button>
+                    <n-button
+                      v-if="group.selectedModel.value.artifactState === 'READY' && !group.selectedModel.value.enabled"
+                      size="medium"
+                      :loading="enableModelMutation.isPending.value"
+                      @click="enableModelMutation.mutate(group.selectedModel.value.id)"
+                    >启用</n-button>
+                    <n-button
+                      v-else-if="['NOT_INSTALLED', 'FAILED', 'PARTIAL'].includes(group.selectedModel.value.artifactState)"
+                      size="medium"
+                      :loading="downloadingModelId === group.selectedModel.value.id || group.selectedModel.value.artifactState === 'PARTIAL'"
+                      :disabled="modelMutation.isPending.value && downloadingModelId !== group.selectedModel.value.id"
+                      @click="downloadModel(group.selectedModel.value.id)"
+                    >{{ group.selectedModel.value.artifactState === 'FAILED' ? '重试下载' : '下载' }}</n-button>
+                  </div>
+                </div>
+                <div v-if="group.selectedModel.value.errorMessage" class="break-words text-xs text-red-500">{{ group.selectedModel.value.errorMessage }}</div>
+              </template>
+            </section>
           </div>
           <n-empty v-else-if="!modelsQuery.isLoading.value" size="small" description="暂无模型" />
         </n-spin>

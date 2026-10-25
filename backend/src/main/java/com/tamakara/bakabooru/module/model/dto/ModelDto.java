@@ -11,7 +11,8 @@ public class ModelDto {
     private String name;
     private String capability;
     private String type;
-    private String version;
+    private String huggingFaceUrl;
+    private Integer concurrency;
     private Integer dimension;
     private String status;
     private String artifactState;
@@ -26,12 +27,13 @@ public class ModelDto {
         dto.name = model.getName();
         dto.capability = model.getCapability();
         dto.type = model.getModelType() == null ? ("TAGGING".equals(model.getCapability()) ? "TAGGER" : "CLIP") : model.getModelType();
-        dto.version = model.getVersion();
+        dto.huggingFaceUrl = huggingFaceUrl(dto.id);
         dto.dimension = model.getDimension();
         dto.status = model.getStatus();
         dto.artifactState = "READY".equals(model.getStatus()) ? "READY"
                 : "RESTART_REQUIRED".equals(model.getStatus()) ? "RESTART_REQUIRED"
                 : "DOWNLOADING".equals(model.getStatus()) ? "DOWNLOADING"
+                : "PARTIAL".equals(model.getStatus()) ? "PARTIAL"
                 : "FAILED".equals(model.getStatus()) ? "FAILED" : "NOT_INSTALLED";
         dto.capabilities = "TAGGER".equals(dto.type)
                 ? java.util.List.of("TAGS")
@@ -52,7 +54,10 @@ public class ModelDto {
         dto.id = value(model, "id");
         dto.name = value(model, "name");
         dto.type = value(model, "type");
-        dto.version = value(model, "version");
+        dto.huggingFaceUrl = value(model, "huggingFaceUrl");
+        if (dto.huggingFaceUrl == null) dto.huggingFaceUrl = huggingFaceUrl(dto.id);
+        Object concurrency = model.get("concurrency");
+        dto.concurrency = concurrency instanceof Number n ? n.intValue() : null;
         Object dimension = model.get("dimension");
         dto.dimension = dimension instanceof Number n ? n.intValue() : null;
         dto.artifactState = value(model, "artifactState");
@@ -70,5 +75,11 @@ public class ModelDto {
     private static String value(java.util.Map<?, ?> model, String key) {
         Object value = model.get(key);
         return value == null ? null : value.toString();
+    }
+
+    private static String huggingFaceUrl(String id) {
+        if ("camie-tagger-v2".equals(id)) return "https://huggingface.co/Camais03/camie-tagger-v2";
+        if ("clip-vit-base-patch32".equals(id)) return "https://huggingface.co/Xenova/clip-vit-base-patch32";
+        return null;
     }
 }
