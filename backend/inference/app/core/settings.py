@@ -13,9 +13,6 @@ class Settings(BaseSettings):
     # 0 = auto (CUDA -> 2, CPU -> 1); set positive integer to override.
     MAX_CONCURRENCY: int = 0
 
-    # Optional default Hugging Face mirror endpoint (e.g. https://hf-mirror.com)
-    HF_ENDPOINT: str = ""
-
     # Optional comma-separated model IDs to pre-load on startup if already downloaded.
     PRELOAD_MODELS: str = ""
 

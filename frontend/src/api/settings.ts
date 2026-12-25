@@ -2,7 +2,6 @@ import apiClient from './client'
 
 export interface AppSettings {
   'app.site-title': string
-  'model.hf-endpoint': string
   'model.hf-token': string
 }
 

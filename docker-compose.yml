@@ -34,7 +34,6 @@ services:
     restart: unless-stopped
     environment:
       DEVICE: ${INFERENCE_DEVICE:-auto}
-      HF_ENDPOINT: ${HF_ENDPOINT:-https://huggingface.co}
       MAX_CONCURRENCY: ${INFERENCE_MAX_CONCURRENCY:-0}
       MODEL_CACHE_DIR: /model_cache
     gpus: all

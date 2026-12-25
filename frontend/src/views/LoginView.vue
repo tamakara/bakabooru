@@ -1,13 +1,13 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NAlert, NButton, NCard, NFormItem, NIcon, NInput, NSpin } from 'naive-ui'
+import { NAlert, NButton, NCard, NFormItem, NIcon, NInput, NSpin, NText } from 'naive-ui'
 import {
-  ArrowForwardOutline,
   CheckmarkCircleOutline,
+  KeyOutline,
   LockClosedOutline,
   LogInOutline,
-  SettingsOutline,
+  RocketOutline,
 } from '@vicons/ionicons5'
 import { authApi } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
@@ -18,6 +18,7 @@ const appConfig = useAppConfigStore()
 
 const password = ref('')
 const confirmPassword = ref('')
+const hfToken = ref('')
 const error = ref('')
 const loading = ref(false)
 const ready = ref(false)
@@ -36,8 +37,8 @@ async function handleLogin() {
   try {
     const res = await authApi.login(password.value)
     if (res.token) localStorage.setItem('token', res.token)
-    await appConfig.refreshStatus()
-    router.replace('/gallery')
+    const status = await appConfig.refreshStatus()
+    router.replace(status?.systemReady ? '/gallery' : '/boot')
   } catch (err) {
     error.value = extractErrorMessage(err, '密码错误')
   } finally {
@@ -45,19 +46,24 @@ async function handleLogin() {
   }
 }
 
-async function handleSetup(skip = false) {
+async function handleSetup() {
   error.value = ''
-  const pwd = skip ? '' : password.value
-  if (!skip && pwd !== confirmPassword.value) {
+  const pwd = password.value.trim()
+  if (pwd && pwd !== confirmPassword.value.trim()) {
     error.value = '两次输入的密码不一致'
+    return
+  }
+  const token = hfToken.value.trim()
+  if (!token) {
+    error.value = '请填写 Hugging Face Token（只读），用于自动下载内置 AI 模型'
     return
   }
   loading.value = true
   try {
-    const res = await authApi.setup(pwd)
+    const res = await authApi.setup(pwd, token)
     if (res.token) localStorage.setItem('token', res.token)
     await appConfig.refreshStatus()
-    router.replace('/gallery')
+    router.replace('/boot')
   } catch (err) {
     error.value = extractErrorMessage(err, '初始化失败')
   } finally {
@@ -71,27 +77,27 @@ async function handleSetup(skip = false) {
     <n-card class="w-full max-w-md shadow-lg" size="large" bordered>
       <template #header>
         <div class="text-center">
-          <h1 class="text-2xl font-bold">{{ isSetup ? '初始化设置' : '欢迎回来' }}</h1>
+          <h1 class="text-2xl font-bold">{{ isSetup ? '欢迎使用 · 初始化配置' : '欢迎回来' }}</h1>
           <p class="mt-1 text-xs font-normal text-gray-500">{{ appConfig.siteTitle }}</p>
         </div>
       </template>
 
       <div v-if="!ready" class="flex flex-col items-center justify-center py-8">
         <n-spin size="large" />
-        <p class="mt-4 text-gray-500">加载中...</p>
+        <p class="mt-4 text-gray-500">连接服务中...</p>
       </div>
 
       <div v-else>
-        <n-alert v-if="error" type="error" class="mb-5" closable :on-close="() => (error = '')">
+        <n-alert v-if="error" type="error" class="mb-4" closable :on-close="() => (error = '')">
           {{ error }}
         </n-alert>
 
-        <form @submit.prevent="isSetup ? handleSetup(false) : handleLogin()">
-          <n-form-item :label="isSetup ? '设置密码' : '密码'">
+        <form @submit.prevent="isSetup ? handleSetup() : handleLogin()">
+          <n-form-item :label="isSetup ? '访问密码（可选，留空表示免密访问）' : '密码'">
             <n-input
               v-model:value="password"
               type="password"
-              placeholder="请输入密码"
+              :placeholder="isSetup ? '留空则无需登录密码' : '请输入密码'"
               show-password-on="click"
               :disabled="loading"
               autofocus
@@ -100,7 +106,7 @@ async function handleSetup(skip = false) {
             </n-input>
           </n-form-item>
 
-          <n-form-item v-if="isSetup" label="确认密码">
+          <n-form-item v-if="isSetup && password.trim().length > 0" label="确认密码">
             <n-input
               v-model:value="confirmPassword"
               type="password"
@@ -112,21 +118,37 @@ async function handleSetup(skip = false) {
             </n-input>
           </n-form-item>
 
-          <div v-if="isSetup" class="mt-4 grid grid-cols-2 gap-4">
-            <n-button type="primary" :loading="loading" attr-type="submit" block>
-              <template #icon><n-icon :component="SettingsOutline" /></template>
-              完成设置
-            </n-button>
-            <n-button :loading="loading" attr-type="button" block @click="handleSetup(true)">
-              <template #icon><n-icon :component="ArrowForwardOutline" /></template>
-              跳过
-            </n-button>
-          </div>
+          <n-form-item v-if="isSetup" label="Hugging Face Token（必填）">
+            <div class="w-full space-y-1.5">
+              <n-input
+                v-model:value="hfToken"
+                type="password"
+                placeholder="hf_...（建议使用 Read 只读 Token）"
+                show-password-on="click"
+                :disabled="loading"
+              >
+                <template #prefix><n-icon :component="KeyOutline" /></template>
+              </n-input>
+              <n-text depth="3" class="text-xs block leading-relaxed">
+                用于自动下载内置语义检索与标签模型，请确保账号已在 Hugging Face 同意
+                <a
+                  href="https://huggingface.co/cella110n/cl_tagger_v2"
+                  target="_blank"
+                  rel="noopener noreferrer"
+                  class="text-blue-600 dark:text-blue-400 hover:underline"
+                >
+                  CL Tagger v2 协议
+                </a>。
+              </n-text>
+            </div>
+          </n-form-item>
 
-          <div v-else class="mt-4">
+          <div class="mt-4">
             <n-button attr-type="submit" type="primary" block :loading="loading">
-              <template #icon><n-icon :component="LogInOutline" /></template>
-              立即登录
+              <template #icon>
+                <n-icon :component="isSetup ? RocketOutline : LogInOutline" />
+              </template>
+              {{ isSetup ? '完成配置并启动系统' : '立即登录' }}
             </n-button>
           </div>
         </form>

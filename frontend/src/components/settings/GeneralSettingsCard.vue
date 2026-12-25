@@ -12,7 +12,6 @@ const queryClient = useQueryClient()
 const appConfig = useAppConfigStore()
 
 const siteTitle = ref('智能数字资产管理系统')
-const hfEndpoint = ref('')
 const hfToken = ref('')
 const passwordForm = ref({ password: '', confirm: '' })
 
@@ -26,7 +25,6 @@ watch(
   (val) => {
     if (!val) return
     siteTitle.value = val['app.site-title'] || '智能数字资产管理系统'
-    hfEndpoint.value = val['model.hf-endpoint'] || ''
     hfToken.value = val['model.hf-token'] || ''
   },
   { immediate: true }
@@ -36,7 +34,6 @@ const saveSettingsMutation = useMutation({
   mutationFn: () =>
     settingsApi.update({
       'app.site-title': siteTitle.value.trim(),
-      'model.hf-endpoint': hfEndpoint.value.trim(),
       'model.hf-token': hfToken.value.trim(),
     }),
   onSuccess: async (updated) => {
@@ -86,18 +83,9 @@ function handleUpdatePassword() {
           </n-form-item>
         </div>
 
-        <n-form-item label="模型下载源（留空默认官方 https://huggingface.co）">
-          <div class="flex w-full flex-col gap-2">
-            <n-input v-model:value="hfEndpoint" placeholder="https://huggingface.co 或 https://hf-mirror.com" clearable />
-            <div class="flex flex-wrap items-center justify-between gap-2">
-              <n-space size="small">
-                <n-button size="tiny" secondary @click="hfEndpoint = ''">官方源</n-button>
-                <n-button size="tiny" secondary @click="hfEndpoint = 'https://hf-mirror.com'">国内镜像 (hf-mirror.com)</n-button>
-              </n-space>
-              <n-text depth="3" class="text-xs">标签模型的置信度阈值请在上方「模型管理」中按模型单独调整</n-text>
-            </div>
-          </div>
-        </n-form-item>
+        <n-text depth="3" class="text-xs block">
+          内置语义检索模型（SigLIP 2 Base）与自动标签模型（CL Tagger v2）会在系统启动时自动就绪，并使用官方推荐置信度阈值。
+        </n-text>
       </n-form>
 
       <template #footer>

@@ -137,30 +137,40 @@ function handleReset() {
 
 <template>
   <div class="flex flex-col h-full">
-    <div class="px-4 py-3 border-b border-gray-200 dark:border-neutral-800">
-      <h2 class="text-base font-medium m-0">检索</h2>
+    <div class="p-4 border-b border-gray-200 dark:border-neutral-800">
+      <h2 class="text-lg font-medium m-0">搜索</h2>
     </div>
 
     <div class="flex-1 overflow-y-auto p-4">
       <n-tabs
         type="segment"
-        size="small"
         animated
         :value="searchTab"
         @update:value="(v) => emit('update:searchTab', v)"
       >
         <n-tab-pane name="TEXT" tab="搜索">
           <n-form label-placement="top" :show-feedback="false" class="mt-4">
-            <n-space vertical :size="14">
-              <n-form-item label="关键词 / 语义描述">
+            <n-space vertical :size="16">
+              <n-form-item label="语义 / 关键词">
                 <n-input
                   :value="form.query"
                   type="textarea"
-                  :autosize="{ minRows: 2, maxRows: 4 }"
-                  placeholder="支持中文语义描述、标题或文件名..."
+                  :autosize="{ minRows: 2, maxRows: 5 }"
+                  placeholder="描述图片特征、标题或文件名..."
                   clearable
                   @update:value="(v) => patch({ query: v })"
                   @keydown.enter.exact.prevent="handleSubmit"
+                  @keydown.ctrl.enter.prevent="handleSubmit"
+                />
+              </n-form-item>
+
+              <n-form-item label="标签">
+                <TagSearchInput
+                  :value="form.tags"
+                  placeholder="空格分隔，-排除"
+                  :autosize="{ minRows: 2, maxRows: 5 }"
+                  @update:value="(v) => patch({ tags: v })"
+                  @submit="handleSubmit"
                 />
               </n-form-item>
 
@@ -168,22 +178,13 @@ function handleReset() {
                 <n-radio-group
                   :value="form.mode"
                   size="small"
-                  class="w-full"
+                  class="w-full grid grid-cols-3"
                   @update:value="(v) => patch({ mode: v })"
                 >
-                  <n-radio-button value="HYBRID">混合</n-radio-button>
-                  <n-radio-button value="SEMANTIC">语义</n-radio-button>
-                  <n-radio-button value="KEYWORD">关键词</n-radio-button>
+                  <n-radio-button value="HYBRID" class="text-center">混合</n-radio-button>
+                  <n-radio-button value="SEMANTIC" class="text-center">语义</n-radio-button>
+                  <n-radio-button value="KEYWORD" class="text-center">关键词</n-radio-button>
                 </n-radio-group>
-              </n-form-item>
-
-              <n-form-item label="标签">
-                <TagSearchInput
-                  :value="form.tags"
-                  placeholder="空格分隔，-排除"
-                  @update:value="(v) => patch({ tags: v })"
-                  @submit="handleSubmit"
-                />
               </n-form-item>
 
               <n-form-item label="图片状态">

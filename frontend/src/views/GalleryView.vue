@@ -443,7 +443,7 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
       @update:collapsed="(v) => (collapsed = v)"
       :native-scrollbar="false"
       :class="isMobile ? 'z-50 absolute h-full shadow-xl' : 'z-10'"
-      :width="270"
+      :width="280"
     >
       <SearchSider
         v-model:form="formState"

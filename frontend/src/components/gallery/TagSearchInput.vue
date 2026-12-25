@@ -1,60 +1,131 @@
 <script setup lang="ts">
-import { ref } from 'vue'
-import { NAutoComplete, type AutoCompleteOption } from 'naive-ui'
+import { onUnmounted, ref } from 'vue'
+import { NAutoComplete, NInput, type AutoCompleteOption } from 'naive-ui'
 import { tagsApi } from '../../api/settings'
 
-const props = defineProps<{
-  value: string
-  placeholder?: string
-}>()
+const props = withDefaults(
+  defineProps<{
+    value: string
+    placeholder?: string
+    autosize?: boolean | { minRows?: number; maxRows?: number }
+  }>(),
+  {
+    placeholder: '空格分隔，-排除（如 sunset -night）',
+    autosize: () => ({ minRows: 2, maxRows: 5 }),
+  }
+)
 
 const emit = defineEmits<{
   (e: 'update:value', value: string): void
   (e: 'submit'): void
 }>()
 
-const options = ref<AutoCompleteOption[]>([])
-let timer: ReturnType<typeof setTimeout> | null = null
+const tagOptions = ref<AutoCompleteOption[]>([])
+const isSelecting = ref(false)
+const isLoading = ref(false)
+let debounceTimer: ReturnType<typeof setTimeout> | null = null
 
-function currentToken(raw: string): { prefix: string; neg: boolean; token: string } {
-  const parts = raw.split(/\s+/)
-  const last = parts[parts.length - 1] ?? ''
-  const prefix = parts.slice(0, -1).join(' ')
-  const neg = last.startsWith('-')
-  const token = neg ? last.slice(1) : last
-  return { prefix, neg, token }
+onUnmounted(() => {
+  if (debounceTimer) clearTimeout(debounceTimer)
+})
+
+function handleSelect(selected: string | number) {
+  const val = String(selected)
+  isSelecting.value = true
+  const parts = props.value.split(/(\s+)/)
+  parts.pop()
+  const prefix = parts.join('')
+  emit('update:value', `${prefix}${val} `)
+  tagOptions.value = []
+  setTimeout(() => {
+    isSelecting.value = false
+  }, 0)
 }
 
-function handleUpdate(val: string) {
-  emit('update:value', val)
-  if (timer) clearTimeout(timer)
-  const { prefix, neg, token } = currentToken(val)
-  if (!token.trim()) {
-    options.value = []
+function handleUpdateValue(value: string) {
+  if (isSelecting.value) return
+  emit('update:value', value)
+
+  if (debounceTimer) clearTimeout(debounceTimer)
+
+  if (!value || !value.trim()) {
+    tagOptions.value = []
     return
   }
-  timer = setTimeout(async () => {
-    try {
-      const list = await tagsApi.search(token.trim(), 12)
-      options.value = list.map((tag) => {
-        const composed = `${prefix ? prefix + ' ' : ''}${neg ? '-' : ''}${tag.name} `
-        return { label: `${tag.name} (${tag.type})`, value: composed }
-      })
-    } catch {
-      options.value = []
+
+  const parts = value.split(/(\s+)/)
+  const lastWord = parts.pop() || ''
+  const isExclude = lastWord.startsWith('-')
+  const query = isExclude ? lastWord.slice(1) : lastWord
+
+  if (!query) {
+    tagOptions.value = []
+    return
+  }
+
+  debounceTimer = setTimeout(() => {
+    searchTags(query, isExclude, lastWord)
+  }, 120)
+}
+
+async function searchTags(query: string, isExclude: boolean, lastWord: string) {
+  isLoading.value = true
+  try {
+    const list = await tagsApi.search(query, 15)
+    const options = list.map((tag) => {
+      const token = `${isExclude ? '-' : ''}${tag.name}`
+      return { label: token, value: token }
+    })
+    if (options.length === 1 && options[0]?.label === lastWord) {
+      tagOptions.value = []
+    } else {
+      tagOptions.value = options
     }
-  }, 180)
+  } catch {
+    tagOptions.value = []
+  } finally {
+    isLoading.value = false
+  }
+}
+
+function handleEnter(e: KeyboardEvent) {
+  if (tagOptions.value.length === 0) {
+    e.preventDefault()
+    emit('submit')
+  }
+}
+
+function handleCtrlEnter(e: KeyboardEvent) {
+  e.preventDefault()
+  tagOptions.value = []
+  emit('submit')
 }
 </script>
 
 <template>
   <n-auto-complete
     :value="props.value"
-    :options="options"
-    :placeholder="props.placeholder || '空格分隔，-排除（如 sunset -night）'"
-    size="small"
-    clearable
-    @update:value="handleUpdate"
-    @keydown.enter.prevent="emit('submit')"
-  />
+    :options="tagOptions"
+    :placeholder="placeholder"
+    :get-show="() => true"
+    :loading="isLoading"
+    class="w-full"
+    @update:value="handleUpdateValue"
+    @select="handleSelect"
+  >
+    <template #default="{ handleInput, handleBlur, handleFocus, value }">
+      <n-input
+        type="textarea"
+        :value="value"
+        :placeholder="placeholder"
+        :autosize="autosize"
+        clearable
+        @input="handleInput"
+        @focus="handleFocus"
+        @blur="handleBlur"
+        @keydown.enter.exact="handleEnter"
+        @keydown.ctrl.enter="handleCtrlEnter"
+      />
+    </template>
+  </n-auto-complete>
 </template>

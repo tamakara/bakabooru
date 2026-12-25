@@ -153,7 +153,7 @@ function handleTagSearch(val: string) {
   tagTimer = setTimeout(async () => {
     try {
       const list = await tagsApi.search(val.trim(), 12)
-      tagSearchOptions.value = list.map((t) => ({ label: `${t.name} (${tagTypeMap[t.type] || t.type})`, value: t.name }))
+      tagSearchOptions.value = list.map((t) => ({ label: t.name, value: t.name }))
     } catch {
       tagSearchOptions.value = []
     }

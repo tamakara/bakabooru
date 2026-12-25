@@ -21,9 +21,7 @@ public class SettingService {
     public static final String SITE_TITLE = "app.site-title";
     public static final String ACTIVE_EMBEDDING_ID = "model.active-embedding-id";
     public static final String ACTIVE_TAGGER_ID = "model.active-tagger-id";
-    public static final String HF_ENDPOINT = "model.hf-endpoint";
     public static final String HF_TOKEN = "model.hf-token";
-    public static final String MODEL_THRESHOLD_PREFIX = "model.threshold.";
 
     public static final String AUTH_INITIALIZED = "auth.initialized";
     public static final String AUTH_PASSWORD_HASH = "auth.password-hash";
@@ -31,7 +29,6 @@ public class SettingService {
 
     private static final Map<String, String> EDITABLE_DEFAULTS = Map.of(
             SITE_TITLE, "智能数字资产管理系统",
-            HF_ENDPOINT, "",
             HF_TOKEN, ""
     );
 
@@ -62,40 +59,8 @@ public class SettingService {
         return getValue(ACTIVE_TAGGER_ID, null);
     }
 
-    public String getHfEndpoint() {
-        return getValue(HF_ENDPOINT, "");
-    }
-
     public String getHfToken() {
         return getValue(HF_TOKEN, "");
-    }
-
-    public double getModelThreshold(String modelId, double fallback) {
-        if (!StringUtils.hasText(modelId)) {
-            return fallback;
-        }
-        String raw = getValue(MODEL_THRESHOLD_PREFIX + modelId, "");
-        if (!StringUtils.hasText(raw)) {
-            return fallback;
-        }
-        try {
-            double parsed = Double.parseDouble(raw);
-            return (Double.isFinite(parsed) && parsed >= 0.0 && parsed <= 1.0) ? parsed : fallback;
-        } catch (NumberFormatException ignored) {
-            return fallback;
-        }
-    }
-
-    @Transactional
-    public void setModelThreshold(String modelId, double threshold) {
-        if (!StringUtils.hasText(modelId)) {
-            throw new IllegalArgumentException("模型 ID 不能为空");
-        }
-        if (!Double.isFinite(threshold) || threshold < 0.0 || threshold > 1.0) {
-            throw new IllegalArgumentException("置信度阈值必须在 0~1 之间");
-        }
-        double rounded = Math.round(threshold * 100.0) / 100.0;
-        upsert(MODEL_THRESHOLD_PREFIX + modelId, String.valueOf(rounded));
     }
 
     @Transactional(readOnly = true)
@@ -136,13 +101,6 @@ public class SettingService {
             case SITE_TITLE -> {
                 if (!StringUtils.hasText(value) || value.length() > 40) {
                     throw new IllegalArgumentException("站点名称长度需在 1~40 个字符之间");
-                }
-            }
-            case HF_ENDPOINT -> {
-                if (StringUtils.hasText(value)
-                        && !value.startsWith("http://")
-                        && !value.startsWith("https://")) {
-                    throw new IllegalArgumentException("镜像地址必须以 http:// 或 https:// 开头");
                 }
             }
             case HF_TOKEN -> {

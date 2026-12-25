@@ -2,11 +2,6 @@ from __future__ import annotations
 
 from contextlib import asynccontextmanager
 import logging
-import os
-
-# Guard against empty HF_ENDPOINT env vars passed by Docker Compose
-if os.environ.get("HF_ENDPOINT", None) == "":
-    os.environ.pop("HF_ENDPOINT", None)
 
 from fastapi import FastAPI
 from fastapi.responses import JSONResponse

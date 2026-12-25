@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { h, ref } from 'vue'
+import { computed, h, ref } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   NButton,
@@ -25,7 +25,6 @@ import {
 import { useThemeStore } from '../../stores/theme'
 import { useAppConfigStore } from '../../stores/appConfig'
 import { useUploadStore } from '../../stores/upload'
-import { useModelActivationMonitor } from '../../composables/useModelActivationMonitor'
 import UploadProgressDock from '../upload/UploadProgressDock.vue'
 
 const route = useRoute()
@@ -35,7 +34,7 @@ const themeStore = useThemeStore()
 const appConfig = useAppConfigStore()
 const uploadStore = useUploadStore()
 
-useModelActivationMonitor()
+const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'boot')
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const folderInputRef = ref<HTMLInputElement | null>(null)
@@ -84,7 +83,7 @@ function handleLogout() {
 
 <template>
   <n-layout class="h-screen">
-    <n-layout-header v-if="route.name !== 'login'" bordered class="h-14 flex items-center px-4 justify-between">
+    <n-layout-header v-if="!isStandaloneRoute" bordered class="h-14 flex items-center px-4 justify-between">
       <div class="flex items-center shrink-0 mr-4">
         <router-link to="/gallery" class="text-lg font-bold tracking-tight no-underline text-inherit">
           {{ appConfig.siteTitle }}
@@ -147,13 +146,13 @@ function handleLogout() {
 
     <n-layout-content
       class="bg-gray-50 dark:bg-neutral-950"
-      :style="route.name === 'login' ? 'height: 100vh' : 'height: calc(100vh - 56px)'"
+      :style="isStandaloneRoute ? 'height: 100vh' : 'height: calc(100vh - 56px)'"
     >
       <div class="h-full overflow-hidden">
         <router-view />
       </div>
     </n-layout-content>
 
-    <UploadProgressDock v-if="route.name !== 'login'" />
+    <UploadProgressDock v-if="!isStandaloneRoute" />
   </n-layout>
 </template>

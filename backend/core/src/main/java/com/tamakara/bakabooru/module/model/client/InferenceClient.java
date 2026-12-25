@@ -47,12 +47,9 @@ public class InferenceClient {
         return list == null ? List.of() : list;
     }
 
-    public RemoteModelInfo downloadModel(String modelId, String hfEndpoint, String hfToken, boolean autoLoad) {
+    public RemoteModelInfo downloadModel(String modelId, String hfToken, boolean autoLoad) {
         Map<String, Object> body = new HashMap<>();
         body.put("autoLoad", autoLoad);
-        if (hfEndpoint != null && !hfEndpoint.isBlank()) {
-            body.put("hfEndpoint", hfEndpoint);
-        }
         if (hfToken != null && !hfToken.isBlank()) {
             body.put("hfToken", hfToken);
         }

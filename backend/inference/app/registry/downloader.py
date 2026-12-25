@@ -17,50 +17,22 @@ from app.core.settings import settings
 logger = logging.getLogger(__name__)
 
 COMPLETE_MARKER = ".complete"
-DEFAULT_HF_ENDPOINT = "https://huggingface.co"
+HF_ENDPOINT = "https://huggingface.co"
 
 
-def normalize_hf_endpoint(raw: str | None) -> str:
-    candidate = (raw or "").strip().rstrip("/")
-    if not candidate:
-        candidate = (settings.HF_ENDPOINT or "").strip().rstrip("/")
-    if not candidate:
-        return DEFAULT_HF_ENDPOINT
-    if not candidate.startswith(("http://", "https://")):
-        raise ValueError(f"无效的模型镜像地址（缺少 http:// 或 https:// 协议）: {candidate}")
-    return candidate
-
-
-def format_download_error(exc: Exception, endpoint: str) -> str:
+def format_download_error(exc: Exception) -> str:
     msg = str(exc) or exc.__class__.__name__
     lower = msg.lower()
     if "timed out" in lower or "timeout" in lower or "connect" in lower or "ssl" in lower or "eof" in lower:
-        return f"连接模型仓库失败（{endpoint}），请检查网络或切换至国内镜像源（https://hf-mirror.com）。详情：{msg}"
+        return f"连接 Hugging Face 失败（{HF_ENDPOINT}），请检查网络连接。详情：{msg}"
     if "404" in lower or "not found" in lower:
-        return f"模型仓库或文件不存在（{endpoint}）：{msg}"
+        return f"模型仓库或文件不存在（{HF_ENDPOINT}）：{msg}"
     if "401" in lower or "403" in lower or "gated" in lower or "unauthorized" in lower:
         return (
-            f"访问模型仓库被拒绝（{endpoint}），该模型为受限仓库，"
+            "访问受限模型仓库被拒绝（401/403），"
             "请先在 Hugging Face 页面同意模型协议并在「基础设置」中配置只读 HF Token。"
         )
-    return f"下载失败（{endpoint}）：{msg}"
-
-
-def resolve_effective_endpoint(spec: ModelSpec, endpoint: str) -> str:
-    """
-    Mirrors like hf-mirror.com redirect gated repositories (HTTP 308) to huggingface.co,
-    which causes HTTP clients (httpx) to strip Authorization headers across origins and fail
-    with 401 on xet/LFS token endpoints. Use the official endpoint directly for gated repos.
-    """
-    if spec.requires_auth and endpoint != DEFAULT_HF_ENDPOINT:
-        logger.info(
-            "Model %s requires authentication; using %s directly instead of mirror %s to preserve auth headers",
-            spec.id,
-            DEFAULT_HF_ENDPOINT,
-            endpoint,
-        )
-        return DEFAULT_HF_ENDPOINT
-    return endpoint
+    return f"下载失败：{msg}"
 
 
 def make_progress_tqdm(on_file_bytes: Callable[[int], None]) -> type[tqdm]:
@@ -96,7 +68,7 @@ class DownloadProgress:
 
 
 class ModelDownloader:
-    """Manages local model directories and asynchronous downloads with real-time chunk progress."""
+    """Manages local model directories and asynchronous downloads from Hugging Face with real-time chunk progress."""
 
     def __init__(self, cache_dir: Path | None = None):
         self._cache_dir = cache_dir or settings.MODEL_CACHE_DIR
@@ -131,7 +103,6 @@ class ModelDownloader:
     def start_download(
         self,
         spec: ModelSpec,
-        hf_endpoint: str | None = None,
         hf_token: str | None = None,
         on_complete: Callable[[str], None] | None = None,
     ) -> DownloadProgress:
@@ -140,7 +111,6 @@ class ModelDownloader:
                 on_complete(spec.id)
             return DownloadProgress(state="READY", percent=100.0)
 
-        endpoint = resolve_effective_endpoint(spec, normalize_hf_endpoint(hf_endpoint))
         token = (hf_token or "").strip() or None
         if spec.requires_auth and not token:
             raise ValueError(
@@ -156,7 +126,7 @@ class ModelDownloader:
 
         thread = threading.Thread(
             target=self._run_download,
-            args=(spec, endpoint, token, on_complete),
+            args=(spec, token, on_complete),
             daemon=True,
         )
         thread.start()
@@ -175,7 +145,6 @@ class ModelDownloader:
     def _run_download(
         self,
         spec: ModelSpec,
-        endpoint: str,
         token: str | None,
         on_complete: Callable[[str], None] | None,
     ) -> None:
@@ -186,7 +155,7 @@ class ModelDownloader:
             marker.unlink(missing_ok=True)
 
         try:
-            api = HfApi(endpoint=endpoint, token=token)
+            api = HfApi(endpoint=HF_ENDPOINT, token=token)
             info = api.model_info(repo_id=spec.repo_id, files_metadata=True, token=token)
             matched_files: list[tuple[str, int]] = []
             for sibling in info.siblings or []:
@@ -229,7 +198,7 @@ class ModelDownloader:
                     repo_id=spec.repo_id,
                     filename=filename,
                     local_dir=str(target),
-                    endpoint=endpoint,
+                    endpoint=HF_ENDPOINT,
                     token=token,
                     tqdm_class=make_progress_tqdm(_on_chunk),
                 )
@@ -257,15 +226,15 @@ class ModelDownloader:
                     total_bytes=total_bytes,
                     percent=100.0,
                 )
-            logger.info("Model %s downloaded successfully from %s", spec.id, endpoint)
+            logger.info("Model %s downloaded successfully from %s", spec.id, HF_ENDPOINT)
             if on_complete:
                 try:
                     on_complete(spec.id)
                 except Exception:
                     logger.warning("Post-download callback failed for %s", spec.id, exc_info=True)
         except Exception as exc:
-            friendly = format_download_error(exc, endpoint)
-            logger.error("Failed to download model %s from %s: %s", spec.id, endpoint, exc)
+            friendly = format_download_error(exc)
+            logger.error("Failed to download model %s from %s: %s", spec.id, HF_ENDPOINT, exc)
             with self._lock:
                 self._progress[spec.id] = DownloadProgress(
                     state="FAILED",

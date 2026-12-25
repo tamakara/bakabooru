@@ -20,7 +20,6 @@ async def download_model(model_id: str, body: DownloadModelRequest | None = None
         req = body or DownloadModelRequest()
         return registry.start_download(
             model_id,
-            hf_endpoint=req.hf_endpoint,
             hf_token=req.hf_token,
             auto_load=req.auto_load,
         )

@@ -12,11 +12,8 @@ from app.main import app
 from app.registry.catalog import MODEL_CATALOG
 from app.registry.downloader import (
     COMPLETE_MARKER,
-    DEFAULT_HF_ENDPOINT,
     format_download_error,
     make_progress_tqdm,
-    normalize_hf_endpoint,
-    resolve_effective_endpoint,
 )
 from app.registry.manager import ModelRegistry, registry
 
@@ -119,15 +116,11 @@ def test_stateless_vector_endpoint_accepts_uploaded_image(tmp_path: Path, monkey
     assert len(body["embedding"]) == 768
 
 
-def test_normalize_hf_endpoint_and_friendly_errors(monkeypatch):
-    from app.core.settings import settings
-
-    monkeypatch.setattr(settings, "HF_ENDPOINT", "")
-    assert normalize_hf_endpoint(None) == DEFAULT_HF_ENDPOINT
-    assert normalize_hf_endpoint("") == DEFAULT_HF_ENDPOINT
-    assert normalize_hf_endpoint("https://hf-mirror.com/") == "https://hf-mirror.com"
-    err = format_download_error(TimeoutError("connect timed out"), DEFAULT_HF_ENDPOINT)
-    assert "hf-mirror.com" in err
+def test_friendly_download_errors():
+    timeout_err = format_download_error(TimeoutError("connect timed out"))
+    assert "huggingface.co" in timeout_err
+    auth_err = format_download_error(RuntimeError("401 Unauthorized: gated repo"))
+    assert "HF Token" in auth_err
 
 
 def test_progress_tqdm_reports_chunk_bytes():
@@ -217,10 +210,3 @@ def test_cl_tagger_v2_preprocessing_normalization_and_api(tmp_path: Path, monkey
     assert len(body["tags"]) == 3
     assert body["tags"][1]["name"] == "hatsune_miku"
     assert body["tags"][1]["category"] == "character"
-
-
-def test_gated_model_resolves_to_official_endpoint():
-    gated = MODEL_CATALOG["cl-tagger-v2"]
-    public = MODEL_CATALOG["siglip2-base-patch16-224"]
-    assert resolve_effective_endpoint(gated, "https://hf-mirror.com") == DEFAULT_HF_ENDPOINT
-    assert resolve_effective_endpoint(public, "https://hf-mirror.com") == "https://hf-mirror.com"

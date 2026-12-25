@@ -33,22 +33,18 @@
 | `POST` | `/api/search/image` | multipart 以图搜图（支持阈值与分页） |
 | `GET` | `/api/search/similar/{imageId}` | 站内相似图查找（直接复用库内已有向量走 HNSW） |
 
-### 模型管理、分析队列与系统偏好
+### 启动引导、分析队列与系统偏好
 | 方法 | 路径 | 说明 |
 | --- | --- | --- |
-| `GET` | `/api/models` | 获取所有内置模型卡片信息（含实时下载进度与各模型已索引图片数） |
-| `POST` | `/api/models/{id}/download` | 异步下载模型权重（使用当前配置的 HF 镜像源） |
-| `POST` | `/api/models/{id}/enable` | 免重启热加载并启用模型（自动卸载同类型旧模型释放显存） |
-| `POST` | `/api/models/{id}/disable` | 停用并卸载模型释放显存 |
-| `PUT` | `/api/models/{id}/threshold` | 按标签模型单独调整置信度阈值（0~1） |
-| `DELETE` | `/api/models/{id}` | 删除模型本地缓存文件 |
+| `GET` | `/api/models/bootstrap` | 获取启动引导阶段与各内置模型的下载/加载实时进度 |
+| `POST` | `/api/models/bootstrap/retry` | 重试模型下载与加载（可选附带新 `hfToken` 并持久化） |
 | `GET` | `/api/analysis/summary` | 获取后台分析队列统计及最近失败任务（供前端进度浮窗轮询） |
 | `POST` | `/api/analysis/backfill-vectors` | 一键为所有缺少当前模型向量的历史图片入队 |
 | `POST` | `/api/analysis/backfill-tags` | 一键为所有缺少自动标签的历史图片入队 |
 | `POST` / `DELETE` | `/api/analysis/retry-failed` / `/failed` | 批量重试或清空失败任务 |
 | `POST` | `/api/analysis/images/{id}/tags\|vectors` | 单张触发重算标签或向量 |
 | `POST` | `/api/analysis/batch/tags\|vectors` | 批量触发重算标签或向量 |
-| `GET` / `PUT` | `/api/settings` | 读取或更新基础偏好（`app.site-title`、`model.hf-endpoint`、`model.hf-token`） |
+| `GET` / `PUT` | `/api/settings` | 读取或更新基础偏好（`app.site-title`、`model.hf-token`） |
 
 ## Inference Engine 内部 API（`backend/inference`，仅内部网络访问，100% 无状态）
 
@@ -56,7 +52,7 @@
 | --- | --- | --- |
 | `GET` | `/health` | 运行设备（`cuda`/`cpu`）与已加载/已下载模型状态 |
 | `GET` | `/v1/models` | 模型清单与实时下载字节进度 |
-| `POST` | `/v1/models/{id}/download` | 后台下载并支持动态指定 `hfEndpoint`、`hfToken` 与 `autoLoad` |
+| `POST` | `/v1/models/{id}/download` | 后台从 Hugging Face 下载并支持动态指定 `hfToken` 与 `autoLoad` |
 | `POST` | `/v1/models/{id}/load\|unload` | 热加载或卸载模型 |
 | `DELETE` | `/v1/models/{id}` | 删除模型目录 |
 | `POST` | `/v1/images/tags` | 接收 multipart 图像字节并生成带分类的结构化标签（`model_id`、`threshold`） |

@@ -8,6 +8,7 @@ const router = createRouter({
     { path: '/gallery', name: 'gallery', component: () => import('../views/GalleryView.vue') },
     { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
+    { path: '/boot', name: 'boot', component: () => import('../views/BootView.vue') },
   ],
 })
 
@@ -15,10 +16,11 @@ let statusChecked = false
 
 router.beforeEach(async (to) => {
   const config = useAppConfigStore()
-  if (!statusChecked) {
+  if (!statusChecked || !config.systemReady) {
     statusChecked = true
     await config.refreshStatus()
   }
+
   const hasToken = !!localStorage.getItem('token')
   const needsAuth = !config.initialized || (config.passwordSet && !hasToken)
 
@@ -26,6 +28,12 @@ router.beforeEach(async (to) => {
     return { name: 'login' }
   }
   if (to.name === 'login' && !needsAuth) {
+    return config.systemReady ? { name: 'gallery' } : { name: 'boot' }
+  }
+  if (!needsAuth && !config.systemReady && to.name !== 'boot') {
+    return { name: 'boot' }
+  }
+  if (!needsAuth && config.systemReady && to.name === 'boot') {
     return { name: 'gallery' }
   }
   return true

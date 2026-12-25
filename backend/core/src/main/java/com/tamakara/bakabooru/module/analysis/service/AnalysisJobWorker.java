@@ -146,10 +146,7 @@ public class AnalysisJobWorker {
 
             byte[] imageBytes = mediaService.readOriginalBytes(input.hash());
             if ("TAGS".equals(input.capability())) {
-                double threshold = settingService.getModelThreshold(
-                        input.modelId(),
-                        modelService.defaultThresholdOf(input.modelId())
-                );
+                double threshold = modelService.defaultThresholdOf(input.modelId());
                 var resp = inferenceClient.analyzeTags(imageBytes, input.fileName(), input.modelId(), threshold);
                 if (resp == null || resp.tags() == null) {
                     throw new IllegalStateException("推理服务未返回有效标签结果");

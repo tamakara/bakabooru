@@ -125,13 +125,12 @@ class ModelRegistry:
     def start_download(
         self,
         model_id: str,
-        hf_endpoint: str | None = None,
         hf_token: str | None = None,
         auto_load: bool = False,
     ) -> dict[str, Any]:
         spec = self.get_spec(model_id)
         callback = (lambda mid: self.start_load(mid)) if auto_load else None
-        self._downloader.start_download(spec, hf_endpoint=hf_endpoint, hf_token=hf_token, on_complete=callback)
+        self._downloader.start_download(spec, hf_token=hf_token, on_complete=callback)
         return self.get_model_info(model_id)
 
     def start_load(self, model_id: str) -> dict[str, Any]:

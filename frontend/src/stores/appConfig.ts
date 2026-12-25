@@ -6,12 +6,14 @@ export const useAppConfigStore = defineStore('appConfig', () => {
   const siteTitle = ref('智能数字资产管理系统')
   const initialized = ref(true)
   const passwordSet = ref(false)
+  const systemReady = ref(false)
 
   async function refreshStatus() {
     try {
       const status = await authApi.status()
       initialized.value = status.initialized
       passwordSet.value = status.passwordSet
+      systemReady.value = Boolean(status.systemReady)
       if (status.siteTitle) {
         siteTitle.value = status.siteTitle
         document.title = status.siteTitle
@@ -27,5 +29,9 @@ export const useAppConfigStore = defineStore('appConfig', () => {
     document.title = title
   }
 
-  return { siteTitle, initialized, passwordSet, refreshStatus, setSiteTitle }
+  function setSystemReady(ready: boolean) {
+    systemReady.value = ready
+  }
+
+  return { siteTitle, initialized, passwordSet, systemReady, refreshStatus, setSiteTitle, setSystemReady }
 })

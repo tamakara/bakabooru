@@ -4,7 +4,6 @@ from pydantic import BaseModel, Field
 
 
 class DownloadModelRequest(BaseModel):
-    hf_endpoint: str | None = Field(default=None, alias="hfEndpoint")
     hf_token: str | None = Field(default=None, alias="hfToken")
     auto_load: bool = Field(default=False, alias="autoLoad")
 
