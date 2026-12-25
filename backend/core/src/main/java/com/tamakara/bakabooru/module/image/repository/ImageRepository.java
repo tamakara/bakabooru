@@ -30,4 +30,23 @@ public interface ImageRepository extends JpaRepository<Image, Long> {
             )
             """)
     long countIndexedForModel(@Param("modelId") String modelId);
+
+    @Query("""
+            SELECT i FROM Image i
+            WHERE NOT EXISTS (
+                SELECT 1 FROM ImageTagRelation r
+                WHERE r.image.id = i.id AND r.sourceType = 'AI'
+            )
+            ORDER BY i.id ASC
+            """)
+    List<Image> findImagesWithoutAiTags();
+
+    @Query("""
+            SELECT COUNT(i) FROM Image i
+            WHERE EXISTS (
+                SELECT 1 FROM ImageTagRelation r
+                WHERE r.image.id = i.id AND r.sourceType = 'AI'
+            )
+            """)
+    long countImagesWithAiTags();
 }

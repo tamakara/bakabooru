@@ -62,8 +62,8 @@ public class InferenceClient {
     }
 
     public RemoteModelInfo loadModel(String modelId) {
-        return analysisClient.post()
-                .uri("/v1/models/{id}/load", modelId)
+        return searchClient.post()
+                .uri("/v1/models/{id}/load?background=true", modelId)
                 .retrieve()
                 .body(RemoteModelInfo.class);
     }
@@ -143,6 +143,8 @@ public class InferenceClient {
             String huggingFaceUrl,
             String state,
             boolean loaded,
+            String loadState,
+            String loadError,
             double downloadProgress,
             long downloadedBytes,
             long totalBytes,

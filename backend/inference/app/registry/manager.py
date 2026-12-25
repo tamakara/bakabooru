@@ -18,13 +18,20 @@ logger = logging.getLogger(__name__)
 
 
 class ModelRegistry:
-    """Thread-safe hot-loading model registry (one active model loaded per type to save VRAM)."""
+    """Thread-safe async hot-loading model registry (one loaded model per type to save VRAM)."""
 
     def __init__(self, cache_dir: Path | None = None):
         self._cache_dir = cache_dir or settings.MODEL_CACHE_DIR
         self._downloader = ModelDownloader(self._cache_dir)
-        self._lock = threading.RLock()
+        self._state_lock = threading.RLock()
+        # Separate load locks per model type so EMBEDDING and TAGGER can load concurrently
+        self._type_locks: dict[str, threading.RLock] = {
+            "EMBEDDING": threading.RLock(),
+            "TAGGER": threading.RLock(),
+        }
         self._loaded: dict[str, BaseModelAdapter] = {}
+        self._load_states: dict[str, str] = {}  # UNLOADED | LOADING | LOADED | FAILED
+        self._load_errors: dict[str, str] = {}
         self._device: str = "cpu"
         self._providers: list[str] = ["CPUExecutionProvider"]
         self._ready: bool = False
@@ -43,7 +50,7 @@ class ModelRegistry:
         return self._init_error
 
     def startup(self) -> None:
-        with self._lock:
+        with self._state_lock:
             self._cache_dir.mkdir(parents=True, exist_ok=True)
             try:
                 self._device, self._providers = resolve_ort_providers(settings.DEVICE)
@@ -59,16 +66,15 @@ class ModelRegistry:
             preload_ids = [m.strip() for m in settings.PRELOAD_MODELS.split(",") if m.strip()]
             for model_id in preload_ids:
                 if model_id in MODEL_CATALOG and self._downloader.is_downloaded(MODEL_CATALOG[model_id]):
-                    try:
-                        self.load(model_id)
-                    except Exception:
-                        logger.warning("Preload failed for model %s", model_id, exc_info=True)
+                    self.start_load(model_id)
 
     def shutdown(self) -> None:
-        with self._lock:
+        with self._state_lock:
             for adapter in list(self._loaded.values()):
                 adapter.close()
             self._loaded.clear()
+            self._load_states.clear()
+            self._load_errors.clear()
             gc.collect()
 
     def get_spec(self, model_id: str) -> ModelSpec:
@@ -79,10 +85,14 @@ class ModelRegistry:
 
     def list_models(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
-        with self._lock:
+        with self._state_lock:
             loaded_ids = set(self._loaded.keys())
+            load_states = dict(self._load_states)
+            load_errors = dict(self._load_errors)
         for spec in MODEL_CATALOG.values():
             prog = self._downloader.get_progress(spec)
+            loaded = spec.id in loaded_ids
+            load_state = "LOADED" if loaded else load_states.get(spec.id, "UNLOADED")
             items.append(
                 {
                     "id": spec.id,
@@ -94,7 +104,9 @@ class ModelRegistry:
                     "vramHint": spec.vram_hint,
                     "huggingFaceUrl": spec.huggingface_url,
                     "state": prog.state,
-                    "loaded": spec.id in loaded_ids,
+                    "loaded": loaded,
+                    "loadState": load_state,
+                    "loadError": load_errors.get(spec.id),
                     "downloadProgress": prog.percent,
                     "downloadedBytes": prog.downloaded_bytes,
                     "totalBytes": prog.total_bytes,
@@ -110,37 +122,84 @@ class ModelRegistry:
 
     def start_download(self, model_id: str, hf_endpoint: str | None = None, auto_load: bool = False) -> dict[str, Any]:
         spec = self.get_spec(model_id)
-        callback = (lambda mid: self.load(mid)) if auto_load else None
+        callback = (lambda mid: self.start_load(mid)) if auto_load else None
         self._downloader.start_download(spec, hf_endpoint=hf_endpoint, on_complete=callback)
         return self.get_model_info(model_id)
 
+    def start_load(self, model_id: str) -> dict[str, Any]:
+        """Trigger asynchronous background loading so UI 'Enable' returns immediately."""
+        spec = self.get_spec(model_id)
+        if not self._downloader.is_downloaded(spec):
+            raise RuntimeError(f"模型 {spec.name} 尚未下载完成")
+
+        with self._state_lock:
+            if model_id in self._loaded:
+                self._load_states[model_id] = "LOADED"
+                self._load_errors.pop(model_id, None)
+                return self.get_model_info(model_id)
+            if self._load_states.get(model_id) == "LOADING":
+                return self.get_model_info(model_id)
+            self._load_states[model_id] = "LOADING"
+            self._load_errors.pop(model_id, None)
+
+        threading.Thread(target=self._background_load, args=(model_id,), daemon=True).start()
+        return self.get_model_info(model_id)
+
+    def _background_load(self, model_id: str) -> None:
+        try:
+            self.load(model_id)
+        except Exception as exc:
+            logger.error("Async load failed for model %s: %s", model_id, exc)
+
     def load(self, model_id: str) -> dict[str, Any]:
         spec = self.get_spec(model_id)
-        with self._lock:
-            if model_id in self._loaded:
-                return self.get_model_info(model_id)
-            if not self._downloader.is_downloaded(spec):
-                raise RuntimeError(f"Model {model_id} is not downloaded yet")
+        if not self._downloader.is_downloaded(spec):
+            raise RuntimeError(f"模型 {spec.name} 尚未下载完成")
 
-            # Unload any other loaded model of the same type to protect 8GB GPU VRAM.
-            for other_id, other_adapter in list(self._loaded.items()):
-                if other_adapter.spec.type == spec.type and other_id != model_id:
-                    logger.info("Unloading previous %s model %s to free memory", spec.type, other_id)
-                    other_adapter.close()
-                    del self._loaded[other_id]
-            gc.collect()
+        type_lock = self._type_locks.setdefault(spec.type, threading.RLock())
+        with type_lock:
+            with self._state_lock:
+                if model_id in self._loaded:
+                    self._load_states[model_id] = "LOADED"
+                    self._load_errors.pop(model_id, None)
+                    return self.get_model_info(model_id)
+                self._load_states[model_id] = "LOADING"
+                self._load_errors.pop(model_id, None)
 
-            adapter = self._instantiate_adapter(spec)
-            self._loaded[model_id] = adapter
+                # Unload other models of the same type first to make VRAM room (e.g. 8GB GPUs)
+                for other_id, other_adapter in list(self._loaded.items()):
+                    if other_adapter.spec.type == spec.type and other_id != model_id:
+                        logger.info("Unloading previous %s model %s to free VRAM", spec.type, other_id)
+                        other_adapter.close()
+                        del self._loaded[other_id]
+                        self._load_states[other_id] = "UNLOADED"
+                gc.collect()
+
+            try:
+                adapter = self._instantiate_adapter(spec)
+            except Exception as exc:
+                with self._state_lock:
+                    self._load_states[model_id] = "FAILED"
+                    self._load_errors[model_id] = f"模型加载失败：{exc}"
+                raise
+
+            with self._state_lock:
+                self._loaded[model_id] = adapter
+                self._load_states[model_id] = "LOADED"
+                self._load_errors.pop(model_id, None)
         return self.get_model_info(model_id)
 
     def unload(self, model_id: str) -> dict[str, Any]:
-        self.get_spec(model_id)
-        with self._lock:
-            adapter = self._loaded.pop(model_id, None)
-            if adapter is not None:
-                adapter.close()
-                gc.collect()
+        spec = self.get_spec(model_id)
+        type_lock = self._type_locks.setdefault(spec.type, threading.RLock())
+        with type_lock:
+            with self._state_lock:
+                adapter = self._loaded.pop(model_id, None)
+                if adapter is not None:
+                    adapter.close()
+                    gc.collect()
+                self._load_states[model_id] = "UNLOADED"
+                self._load_errors.pop(model_id, None)
         return self.get_model_info(model_id)
 
     def delete_model(self, model_id: str) -> dict[str, Any]:
@@ -153,22 +212,26 @@ class ModelRegistry:
         spec = self.get_spec(model_id)
         if spec.type != "EMBEDDING":
             raise ValueError(f"Model {model_id} is not an EMBEDDING model")
-        with self._lock:
-            adapter = self._loaded.get(model_id)
+        with self._type_locks["EMBEDDING"]:
+            with self._state_lock:
+                adapter = self._loaded.get(model_id)
             if adapter is None:
                 self.load(model_id)
-                adapter = self._loaded[model_id]
+                with self._state_lock:
+                    adapter = self._loaded[model_id]
             return adapter  # type: ignore[return-value]
 
     def get_tagger_adapter(self, model_id: str) -> BaseTaggerAdapter:
         spec = self.get_spec(model_id)
         if spec.type != "TAGGER":
             raise ValueError(f"Model {model_id} is not a TAGGER model")
-        with self._lock:
-            adapter = self._loaded.get(model_id)
+        with self._type_locks["TAGGER"]:
+            with self._state_lock:
+                adapter = self._loaded.get(model_id)
             if adapter is None:
                 self.load(model_id)
-                adapter = self._loaded[model_id]
+                with self._state_lock:
+                    adapter = self._loaded[model_id]
             return adapter  # type: ignore[return-value]
 
     def _instantiate_adapter(self, spec: ModelSpec) -> BaseModelAdapter:

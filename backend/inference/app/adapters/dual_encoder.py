@@ -1,16 +1,45 @@
 from __future__ import annotations
 
+import json
 import logging
 from pathlib import Path
 
 import numpy as np
 import onnxruntime as ort
 from PIL import Image
-from transformers import AutoImageProcessor, AutoTokenizer
+from transformers import AutoImageProcessor, AutoTokenizer, CLIPImageProcessor
 
 from app.adapters.base import BaseEmbeddingAdapter, ModelSpec
 
 logger = logging.getLogger(__name__)
+
+_CLIP_IMAGE_PROCESSOR_KEYS = {
+    "do_resize",
+    "size",
+    "resample",
+    "do_center_crop",
+    "crop_size",
+    "do_rescale",
+    "rescale_factor",
+    "do_normalize",
+    "do_convert_rgb",
+    "image_mean",
+    "image_std",
+}
+
+
+def _load_image_processor(model_dir: Path):
+    try:
+        return AutoImageProcessor.from_pretrained(str(model_dir), local_files_only=True)
+    except ValueError:
+        # Older Xenova/Transformers.js CLIP repos omit `image_processor_type` in preprocessor_config.json
+        cfg_path = model_dir / "preprocessor_config.json"
+        if not cfg_path.is_file():
+            raise
+        raw = json.loads(cfg_path.read_text(encoding="utf-8"))
+        filtered = {k: v for k, v in raw.items() if k in _CLIP_IMAGE_PROCESSOR_KEYS}
+        logger.info("Falling back to CLIPImageProcessor for %s", model_dir.name)
+        return CLIPImageProcessor(**filtered)
 
 
 def _l2_normalize(vec: np.ndarray) -> np.ndarray:
@@ -52,7 +81,7 @@ class DualEncoderOnnxAdapter(BaseEmbeddingAdapter):
         sess_options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
         self._tokenizer = AutoTokenizer.from_pretrained(str(model_dir), local_files_only=True)
-        self._image_processor = AutoImageProcessor.from_pretrained(str(model_dir), local_files_only=True)
+        self._image_processor = _load_image_processor(model_dir)
         self._text_session = ort.InferenceSession(str(text_path), sess_options=sess_options, providers=providers)
         self._vision_session = ort.InferenceSession(str(vision_path), sess_options=sess_options, providers=providers)
 

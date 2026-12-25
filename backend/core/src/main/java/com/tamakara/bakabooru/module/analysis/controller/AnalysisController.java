@@ -35,6 +35,11 @@ public class AnalysisController {
         return Map.of("enqueued", analysisJobService.backfillMissingVectors(modelId));
     }
 
+    @PostMapping("/backfill-tags")
+    public Map<String, Object> backfillTags(@RequestParam(required = false) String modelId) {
+        return Map.of("enqueued", analysisJobService.backfillMissingTags(modelId));
+    }
+
     @PostMapping("/images/{id}/tags")
     public Map<String, Object> enqueueTags(@PathVariable Long id) {
         analysisJobService.enqueueTags(id);

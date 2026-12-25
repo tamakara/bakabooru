@@ -13,6 +13,8 @@ public record ModelInfoDto(
         String huggingFaceUrl,
         String state,
         boolean loaded,
+        String loadState,
+        String loadError,
         boolean active,
         double downloadProgress,
         long downloadedBytes,

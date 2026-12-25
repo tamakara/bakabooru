@@ -11,6 +11,8 @@ export interface ModelInfoDto {
   huggingFaceUrl: string
   state: 'NOT_INSTALLED' | 'DOWNLOADING' | 'READY' | 'FAILED'
   loaded: boolean
+  loadState: 'UNLOADED' | 'LOADING' | 'LOADED' | 'FAILED'
+  loadError?: string | null
   active: boolean
   downloadProgress: number
   downloadedBytes: number

@@ -106,6 +106,22 @@ public class AnalysisJobService {
         return missing.size();
     }
 
+    /** Enqueues AI tagging for all images that have no AI-generated tags yet. */
+    @Transactional
+    public int backfillMissingTags(String requestedModelId) {
+        String modelId = StringUtils.hasText(requestedModelId)
+                ? requestedModelId.trim()
+                : settingService.getActiveTaggerId();
+        if (!StringUtils.hasText(modelId)) {
+            throw new IllegalStateException("请先启用一个标签模型");
+        }
+        List<Image> untagged = imageRepository.findImagesWithoutAiTags();
+        for (Image image : untagged) {
+            enqueueCapability(image, "TAGS", modelId);
+        }
+        return untagged.size();
+    }
+
     @Transactional
     public int retryAllFailed() {
         List<AnalysisJob> failed = jobRepository.findByStatus(AnalysisJobStatus.FAILED);

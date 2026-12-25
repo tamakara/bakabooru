@@ -25,6 +25,10 @@ export const analysisApi = {
     (await apiClient.post<{ enqueued: number }>('/analysis/backfill-vectors', null, {
       params: modelId ? { modelId } : undefined,
     })).data,
+  backfillTags: async (modelId?: string) =>
+    (await apiClient.post<{ enqueued: number }>('/analysis/backfill-tags', null, {
+      params: modelId ? { modelId } : undefined,
+    })).data,
   enqueueTags: async (imageId: number) => (await apiClient.post(`/analysis/images/${imageId}/tags`)).data,
   enqueueVectors: async (imageId: number) => (await apiClient.post(`/analysis/images/${imageId}/vectors`)).data,
   batchTags: async (ids: number[]) => (await apiClient.post<{ enqueued: number }>('/analysis/batch/tags', { ids })).data,
