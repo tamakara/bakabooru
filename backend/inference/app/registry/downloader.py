@@ -6,9 +6,10 @@ import shutil
 import threading
 from dataclasses import dataclass
 from pathlib import Path
-from typing import Callable
+from typing import Any, Callable
 
 from huggingface_hub import HfApi, hf_hub_download
+from tqdm import tqdm
 
 from app.adapters.base import ModelSpec
 from app.core.settings import settings
@@ -16,11 +17,57 @@ from app.core.settings import settings
 logger = logging.getLogger(__name__)
 
 COMPLETE_MARKER = ".complete"
+DEFAULT_HF_ENDPOINT = "https://huggingface.co"
+
+
+def normalize_hf_endpoint(raw: str | None) -> str:
+    candidate = (raw or "").strip().rstrip("/")
+    if not candidate:
+        candidate = (settings.HF_ENDPOINT or "").strip().rstrip("/")
+    if not candidate:
+        return DEFAULT_HF_ENDPOINT
+    if not candidate.startswith(("http://", "https://")):
+        raise ValueError(f"无效的模型镜像地址（缺少 http:// 或 https:// 协议）: {candidate}")
+    return candidate
+
+
+def format_download_error(exc: Exception, endpoint: str) -> str:
+    msg = str(exc) or exc.__class__.__name__
+    lower = msg.lower()
+    if "timed out" in lower or "timeout" in lower or "connect" in lower or "ssl" in lower or "eof" in lower:
+        return f"连接模型仓库失败（{endpoint}），请检查网络或切换至国内镜像源（https://hf-mirror.com）。详情：{msg}"
+    if "404" in lower or "not found" in lower:
+        return f"模型仓库或文件不存在（{endpoint}）：{msg}"
+    if "401" in lower or "403" in lower:
+        return f"访问模型仓库被拒绝（{endpoint}）：{msg}"
+    return f"下载失败（{endpoint}）：{msg}"
+
+
+def make_progress_tqdm(on_file_bytes: Callable[[int], None]) -> type[tqdm]:
+    """Create a silent tqdm subclass that forwards exact chunk byte progress to a callback."""
+
+    class _CallbackTqdm(tqdm):
+        def __init__(self, *args: Any, **kwargs: Any):
+            kwargs["disable"] = False
+            kwargs.pop("file", None)
+            super().__init__(*args, **kwargs)
+            if self.n:
+                on_file_bytes(max(0, int(self.n)))
+
+        def update(self, n: float | None = 1) -> bool | None:
+            result = super().update(n)
+            on_file_bytes(max(0, int(self.n)))
+            return result
+
+        def display(self, msg: str | None = None, pos: int | None = None) -> None:
+            return None
+
+    return _CallbackTqdm
 
 
 @dataclass
 class DownloadProgress:
-    state: str = "IDLE"  # IDLE | DOWNLOADING | READY | FAILED
+    state: str = "IDLE"  # NOT_INSTALLED | DOWNLOADING | READY | FAILED
     downloaded_bytes: int = 0
     total_bytes: int = 0
     percent: float = 0.0
@@ -29,7 +76,7 @@ class DownloadProgress:
 
 
 class ModelDownloader:
-    """Manages local model directories and asynchronous downloads with progress tracking."""
+    """Manages local model directories and asynchronous downloads with real-time chunk progress."""
 
     def __init__(self, cache_dir: Path | None = None):
         self._cache_dir = cache_dir or settings.MODEL_CACHE_DIR
@@ -72,6 +119,8 @@ class ModelDownloader:
                 on_complete(spec.id)
             return DownloadProgress(state="READY", percent=100.0)
 
+        endpoint = normalize_hf_endpoint(hf_endpoint)
+
         with self._lock:
             current = self._progress.get(spec.id)
             if current and current.state == "DOWNLOADING":
@@ -79,7 +128,6 @@ class ModelDownloader:
             prog = DownloadProgress(state="DOWNLOADING", percent=0.0)
             self._progress[spec.id] = prog
 
-        endpoint = (hf_endpoint or settings.HF_ENDPOINT or "").strip() or None
         thread = threading.Thread(
             target=self._run_download,
             args=(spec, endpoint, on_complete),
@@ -92,7 +140,7 @@ class ModelDownloader:
         with self._lock:
             prog = self._progress.get(model_id)
             if prog and prog.state == "DOWNLOADING":
-                raise RuntimeError(f"Model {model_id} is currently downloading")
+                raise RuntimeError(f"模型 {model_id} 正在下载中，请稍后再删除")
             self._progress.pop(model_id, None)
         target = self.model_dir(model_id)
         if target.exists():
@@ -101,7 +149,7 @@ class ModelDownloader:
     def _run_download(
         self,
         spec: ModelSpec,
-        endpoint: str | None,
+        endpoint: str,
         on_complete: Callable[[str], None] | None,
     ) -> None:
         target = self.model_dir(spec.id)
@@ -120,7 +168,7 @@ class ModelDownloader:
                     matched_files.append((rfilename, int(sibling.size or 0)))
 
             if not matched_files:
-                raise RuntimeError(f"No matching files found in {spec.repo_id}")
+                raise RuntimeError(f"仓库 {spec.repo_id} 中未匹配到模型文件")
 
             total_bytes = sum(size for _, size in matched_files)
             with self._lock:
@@ -131,43 +179,32 @@ class ModelDownloader:
                 with self._lock:
                     self._progress[spec.id].current_file = filename
 
-                stop_poll = threading.Event()
-
-                def _poll_file(fname: str = filename, base_done: int = completed_bytes, fsize: int = file_size) -> None:
-                    dest = target / fname
-                    while not stop_poll.wait(0.4):
-                        partial = 0
-                        if dest.is_file():
-                            partial = dest.stat().st_size
-                        else:
-                            # Hugging Face stores temporary .incomplete files under .cache/huggingface/download/
-                            cache_dl = target / ".cache" / "huggingface" / "download"
-                            if cache_dl.is_dir():
-                                for inc in cache_dl.rglob("*.incomplete"):
-                                    try:
-                                        partial = max(partial, inc.stat().st_size)
-                                    except OSError:
-                                        pass
-                        cur = base_done + min(partial, fsize) if fsize > 0 else base_done
-                        pct = (cur / total_bytes * 100.0) if total_bytes > 0 else (index / len(matched_files) * 100.0)
-                        with self._lock:
-                            p = self._progress.get(spec.id)
-                            if p and p.state == "DOWNLOADING":
-                                p.downloaded_bytes = cur
-                                p.percent = round(min(pct, 99.5), 1)
-
-                poller = threading.Thread(target=_poll_file, daemon=True)
-                poller.start()
-                try:
-                    hf_hub_download(
-                        repo_id=spec.repo_id,
-                        filename=filename,
-                        local_dir=str(target),
-                        endpoint=endpoint,
+                def _on_chunk(
+                    file_done: int,
+                    base_done: int = completed_bytes,
+                    fsize: int = file_size,
+                    idx: int = index,
+                ) -> None:
+                    bounded = min(file_done, fsize) if fsize > 0 else file_done
+                    cur = base_done + bounded
+                    pct = (
+                        (cur / total_bytes * 100.0)
+                        if total_bytes > 0
+                        else (idx / len(matched_files) * 100.0)
                     )
-                finally:
-                    stop_poll.set()
-                    poller.join(timeout=1.0)
+                    with self._lock:
+                        p = self._progress.get(spec.id)
+                        if p and p.state == "DOWNLOADING":
+                            p.downloaded_bytes = cur
+                            p.percent = round(min(pct, 99.9), 1)
+
+                hf_hub_download(
+                    repo_id=spec.repo_id,
+                    filename=filename,
+                    local_dir=str(target),
+                    endpoint=endpoint,
+                    tqdm_class=make_progress_tqdm(_on_chunk),
+                )
 
                 completed_bytes += file_size
                 pct = (
@@ -182,7 +219,7 @@ class ModelDownloader:
 
             missing = [rel for rel in spec.required_files if not (target / rel).is_file()]
             if missing:
-                raise RuntimeError(f"Download finished but required files are missing: {missing}")
+                raise RuntimeError(f"下载完成但缺少关键文件: {missing}")
 
             marker.write_text("ok\n", encoding="utf-8")
             with self._lock:
@@ -192,16 +229,17 @@ class ModelDownloader:
                     total_bytes=total_bytes,
                     percent=100.0,
                 )
-            logger.info("Model %s downloaded successfully", spec.id)
+            logger.info("Model %s downloaded successfully from %s", spec.id, endpoint)
             if on_complete:
                 try:
                     on_complete(spec.id)
                 except Exception:
                     logger.warning("Post-download callback failed for %s", spec.id, exc_info=True)
         except Exception as exc:
-            logger.error("Failed to download model %s: %s", spec.id, exc)
+            friendly = format_download_error(exc, endpoint)
+            logger.error("Failed to download model %s from %s: %s", spec.id, endpoint, exc)
             with self._lock:
                 self._progress[spec.id] = DownloadProgress(
                     state="FAILED",
-                    error=str(exc),
+                    error=friendly,
                 )

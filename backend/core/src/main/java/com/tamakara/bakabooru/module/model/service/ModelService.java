@@ -46,7 +46,10 @@ public class ModelService {
     }
 
     public ModelInfoDto download(String modelId) {
-        String hfEndpoint = settingService.getHfEndpoint();
+        String rawEndpoint = settingService.getHfEndpoint();
+        String hfEndpoint = (rawEndpoint == null || rawEndpoint.isBlank())
+                ? "https://huggingface.co"
+                : rawEndpoint.trim();
         RemoteModelInfo remote = client.downloadModel(modelId, hfEndpoint, true);
         return toDto(remote, settingService.getActiveEmbeddingId(), settingService.getActiveTaggerId(), imageRepository.count());
     }

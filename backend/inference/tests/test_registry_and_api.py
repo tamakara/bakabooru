@@ -10,7 +10,13 @@ from PIL import Image
 from app.adapters.base import BaseEmbeddingAdapter
 from app.main import app
 from app.registry.catalog import MODEL_CATALOG
-from app.registry.downloader import COMPLETE_MARKER
+from app.registry.downloader import (
+    COMPLETE_MARKER,
+    DEFAULT_HF_ENDPOINT,
+    format_download_error,
+    make_progress_tqdm,
+    normalize_hf_endpoint,
+)
 from app.registry.manager import ModelRegistry, registry
 
 
@@ -93,3 +99,26 @@ def test_stateless_vector_endpoint_accepts_uploaded_image(tmp_path: Path, monkey
     assert body["model_id"] == "clip-vit-base-patch32"
     assert body["dimension"] == 512
     assert len(body["embedding"]) == 512
+
+
+def test_normalize_hf_endpoint_and_friendly_errors(monkeypatch):
+    from app.core.settings import settings
+
+    monkeypatch.setattr(settings, "HF_ENDPOINT", "")
+    assert normalize_hf_endpoint(None) == DEFAULT_HF_ENDPOINT
+    assert normalize_hf_endpoint("") == DEFAULT_HF_ENDPOINT
+    assert normalize_hf_endpoint("https://hf-mirror.com/") == "https://hf-mirror.com"
+    err = format_download_error(TimeoutError("connect timed out"), DEFAULT_HF_ENDPOINT)
+    assert "hf-mirror.com" in err
+
+
+def test_progress_tqdm_reports_chunk_bytes():
+    seen: list[int] = []
+    TqdmCls = make_progress_tqdm(seen.append)
+    with TqdmCls(total=1000) as bar:
+        bar.update(250)
+        bar.update(350)
+        bar.update(400)
+    assert seen == [250, 600, 1000]
+
+

@@ -1,43 +1,65 @@
 <script setup lang="ts">
 import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
-import { NButton, NCard, NForm, NFormItem, NInput, useMessage } from 'naive-ui'
+import { NAlert, NButton, NCard, NFormItem, NIcon, NInput, NSpin } from 'naive-ui'
+import {
+  ArrowForwardOutline,
+  CheckmarkCircleOutline,
+  LockClosedOutline,
+  LogInOutline,
+  SettingsOutline,
+} from '@vicons/ionicons5'
 import { authApi } from '../api/auth'
 import { extractErrorMessage } from '../api/client'
 import { useAppConfigStore } from '../stores/appConfig'
 
 const router = useRouter()
-const message = useMessage()
 const appConfig = useAppConfigStore()
 
 const password = ref('')
 const confirmPassword = ref('')
+const error = ref('')
 const loading = ref(false)
+const ready = ref(false)
 
 const isSetup = computed(() => !appConfig.initialized)
 
 onMounted(async () => {
-  await appConfig.refreshStatus()
+  const status = await appConfig.refreshStatus()
+  if (!status) error.value = '无法连接到服务器'
+  ready.value = true
 })
 
-async function handleSubmit() {
-  if (isSetup.value && password.value !== confirmPassword.value) {
-    message.error('两次输入的密码不一致')
+async function handleLogin() {
+  error.value = ''
+  loading.value = true
+  try {
+    const res = await authApi.login(password.value)
+    if (res.token) localStorage.setItem('token', res.token)
+    await appConfig.refreshStatus()
+    router.replace('/gallery')
+  } catch (err) {
+    error.value = extractErrorMessage(err, '密码错误')
+  } finally {
+    loading.value = false
+  }
+}
+
+async function handleSetup(skip = false) {
+  error.value = ''
+  const pwd = skip ? '' : password.value
+  if (!skip && pwd !== confirmPassword.value) {
+    error.value = '两次输入的密码不一致'
     return
   }
   loading.value = true
   try {
-    const res = isSetup.value
-      ? await authApi.setup(password.value)
-      : await authApi.login(password.value)
-    if (res.token) {
-      localStorage.setItem('token', res.token)
-    }
+    const res = await authApi.setup(pwd)
+    if (res.token) localStorage.setItem('token', res.token)
     await appConfig.refreshStatus()
-    message.success(isSetup.value ? '初始化完成' : '登录成功')
     router.replace('/gallery')
   } catch (err) {
-    message.error(extractErrorMessage(err, isSetup.value ? '初始化失败' : '密码错误'))
+    error.value = extractErrorMessage(err, '初始化失败')
   } finally {
     loading.value = false
   }
@@ -45,34 +67,70 @@ async function handleSubmit() {
 </script>
 
 <template>
-  <div class="flex h-full w-full items-center justify-center p-4">
-    <n-card class="w-full max-w-sm shadow-lg" :title="isSetup ? `初始化 · ${appConfig.siteTitle}` : appConfig.siteTitle">
-      <p class="mb-4 text-xs text-slate-500">
-        {{ isSetup ? '首次启动请设置访问密码（留空则允许免密局域网直接访问）。' : '请输入访问密码以进入图库。' }}
-      </p>
-      <n-form label-placement="top" size="medium">
-        <n-form-item :label="isSetup ? '访问密码（可选）' : '访问密码'">
-          <n-input
-            v-model:value="password"
-            type="password"
-            show-password-on="click"
-            placeholder="请输入密码"
-            @keydown.enter="handleSubmit"
-          />
-        </n-form-item>
-        <n-form-item v-if="isSetup" label="确认密码">
-          <n-input
-            v-model:value="confirmPassword"
-            type="password"
-            show-password-on="click"
-            placeholder="请再次输入密码"
-            @keydown.enter="handleSubmit"
-          />
-        </n-form-item>
-        <n-button type="primary" block :loading="loading" @click="handleSubmit">
-          {{ isSetup ? '完成初始化并进入' : '登录' }}
-        </n-button>
-      </n-form>
+  <div class="h-screen w-full flex items-center justify-center bg-gray-50 dark:bg-neutral-950 p-4">
+    <n-card class="w-full max-w-md shadow-lg" size="large" bordered>
+      <template #header>
+        <div class="text-center">
+          <h1 class="text-2xl font-bold">{{ isSetup ? '初始化设置' : '欢迎回来' }}</h1>
+          <p class="mt-1 text-xs font-normal text-gray-500">{{ appConfig.siteTitle }}</p>
+        </div>
+      </template>
+
+      <div v-if="!ready" class="flex flex-col items-center justify-center py-8">
+        <n-spin size="large" />
+        <p class="mt-4 text-gray-500">加载中...</p>
+      </div>
+
+      <div v-else>
+        <n-alert v-if="error" type="error" class="mb-5" closable :on-close="() => (error = '')">
+          {{ error }}
+        </n-alert>
+
+        <form @submit.prevent="isSetup ? handleSetup(false) : handleLogin()">
+          <n-form-item :label="isSetup ? '设置密码' : '密码'">
+            <n-input
+              v-model:value="password"
+              type="password"
+              placeholder="请输入密码"
+              show-password-on="click"
+              :disabled="loading"
+              autofocus
+            >
+              <template #prefix><n-icon :component="LockClosedOutline" /></template>
+            </n-input>
+          </n-form-item>
+
+          <n-form-item v-if="isSetup" label="确认密码">
+            <n-input
+              v-model:value="confirmPassword"
+              type="password"
+              placeholder="请再次输入密码"
+              show-password-on="click"
+              :disabled="loading"
+            >
+              <template #prefix><n-icon :component="CheckmarkCircleOutline" /></template>
+            </n-input>
+          </n-form-item>
+
+          <div v-if="isSetup" class="mt-4 grid grid-cols-2 gap-4">
+            <n-button type="primary" :loading="loading" attr-type="submit" block>
+              <template #icon><n-icon :component="SettingsOutline" /></template>
+              完成设置
+            </n-button>
+            <n-button :loading="loading" attr-type="button" block @click="handleSetup(true)">
+              <template #icon><n-icon :component="ArrowForwardOutline" /></template>
+              跳过
+            </n-button>
+          </div>
+
+          <div v-else class="mt-4">
+            <n-button attr-type="submit" type="primary" block :loading="loading">
+              <template #icon><n-icon :component="LogInOutline" /></template>
+              立即登录
+            </n-button>
+          </div>
+        </form>
+      </div>
     </n-card>
   </div>
 </template>

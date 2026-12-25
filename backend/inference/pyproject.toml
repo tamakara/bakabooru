@@ -12,6 +12,7 @@ dependencies = [
     "pydantic>=2.7",
     "pydantic-settings>=2.2",
     "python-multipart>=0.0.9",
+    "tqdm>=4.66",
     "transformers>=4.46",
     "uvicorn>=0.30",
 ]

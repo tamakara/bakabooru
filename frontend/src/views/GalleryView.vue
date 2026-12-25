@@ -1,13 +1,39 @@
 <script setup lang="ts">
-import { computed, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
-import { NAlert, NButton, useDialog, useMessage } from 'naive-ui'
+import { breakpointsTailwind, useBreakpoints } from '@vueuse/core'
+import {
+  NAlert,
+  NButton,
+  NDropdown,
+  NEmpty,
+  NIcon,
+  NLayout,
+  NLayoutContent,
+  NLayoutFooter,
+  NLayoutHeader,
+  NLayoutSider,
+  NSelect,
+  NSpin,
+  useDialog,
+  useMessage,
+} from 'naive-ui'
+import { CheckmarkCircle24Filled } from '@vicons/fluent'
+import {
+  Checkbox,
+  CloseCircleOutline,
+  DownloadOutline,
+  EyeOutline,
+  FilterOutline,
+  HardwareChipOutline,
+  PricetagOutline,
+  SearchOutline,
+  SquareOutline,
+  TrashOutline,
+} from '@vicons/ionicons5'
 import { v4 as uuidv4 } from 'uuid'
-import AppHeader from '../components/layout/AppHeader.vue'
-import SearchOmnibar, { type OmnibarFilterState } from '../components/gallery/SearchOmnibar.vue'
-import ImageGrid from '../components/gallery/ImageGrid.vue'
-import ImageDetailModal from '../components/gallery/ImageDetailModal.vue'
-import UploadProgressDock from '../components/upload/UploadProgressDock.vue'
+import SearchSider, { type GalleryFilterForm } from '../components/gallery/SearchSider.vue'
+import ImageDetail from '../components/gallery/ImageDetail.vue'
 import { searchApi } from '../api/search'
 import { imagesApi, type ImageDto, type ImageThumbnailDto } from '../api/images'
 import { analysisApi } from '../api/analysis'
@@ -19,7 +45,15 @@ const dialog = useDialog()
 const queryClient = useQueryClient()
 const uploadStore = useUploadStore()
 
-const filterState = ref<OmnibarFilterState>({
+const breakpoints = useBreakpoints(breakpointsTailwind)
+const isMobile = breakpoints.smaller('lg')
+const collapsed = ref(isMobile.value)
+watch(isMobile, (val) => {
+  collapsed.value = val
+})
+
+const searchTab = ref<'TEXT' | 'IMAGE'>('TEXT')
+const formState = ref<GalleryFilterForm>({
   query: '',
   mode: 'HYBRID',
   tags: '',
@@ -29,78 +63,87 @@ const filterState = ref<OmnibarFilterState>({
 })
 
 type ActiveQuery =
-  | { kind: 'TEXT'; filters: OmnibarFilterState; randomSeed: string }
+  | { kind: 'TEXT'; form: GalleryFilterForm; randomSeed: string }
   | { kind: 'IMAGE'; file: File; threshold: number; seed: string }
-  | { kind: 'SIMILAR'; sourceImage: ImageDto; threshold: number; seed: string }
+  | { kind: 'SIMILAR'; sourceImage: { id: number; title: string; thumbnailUrl: string }; threshold: number; seed: string }
 
 const activeQuery = shallowRef<ActiveQuery>({
   kind: 'TEXT',
-  filters: { ...filterState.value },
+  form: { ...formState.value },
   randomSeed: uuidv4(),
 })
 
 const page = ref(1)
-const pageSize = 24
-const selectedIds = ref<Set<number>>(new Set())
+const pageSize = ref(24)
+const pageSizeOptions = [
+  { label: '24 / 页', value: 24 },
+  { label: '48 / 页', value: 48 },
+  { label: '96 / 页', value: 96 },
+]
 
 const { data, isLoading, isError, error, refetch } = useQuery({
-  queryKey: ['gallery', activeQuery, page],
+  queryKey: ['gallery', activeQuery, page, pageSize],
   retry: false,
   refetchOnWindowFocus: false,
   queryFn: async () => {
     const q = activeQuery.value
     if (q.kind === 'TEXT') {
       return searchApi.search({
-        query: q.filters.query.trim() || undefined,
-        mode: q.filters.mode,
-        tags: q.filters.tags.trim() || undefined,
-        status: q.filters.status ?? undefined,
-        sort: `${q.filters.sortBy},${q.filters.sortDirection}`,
+        query: q.form.query.trim() || undefined,
+        mode: q.form.mode,
+        tags: q.form.tags.trim() || undefined,
+        status: q.form.status ?? undefined,
+        sort: `${q.form.sortBy},${q.form.sortDirection}`,
         randomSeed: q.randomSeed,
         page: page.value - 1,
-        size: pageSize,
+        size: pageSize.value,
       })
     }
     if (q.kind === 'IMAGE') {
-      return searchApi.searchByImage(q.file, q.threshold, page.value - 1, pageSize)
+      return searchApi.searchByImage(q.file, q.threshold, page.value - 1, pageSize.value)
     }
-    return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, pageSize)
+    return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, pageSize.value)
   },
 })
 
 watch(isError, (failed) => {
-  if (failed) {
-    message.error(extractErrorMessage(error.value, '检索失败'))
-  }
+  if (failed) message.error(extractErrorMessage(error.value, '搜索失败'))
 })
 
-// Auto refresh gallery when new uploads complete
 watch(
   () => uploadStore.lastCompletedAt,
   (ts) => {
-    if (ts > 0 && activeQuery.value.kind === 'TEXT') {
-      refetch()
-    }
+    if (ts > 0 && activeQuery.value.kind === 'TEXT') refetch()
   }
 )
 
 const images = computed(() => data.value?.content ?? [])
-const hasNext = computed(() => data.value?.hasNext ?? false)
+const hasNextPage = computed(() => data.value?.hasNext ?? false)
+const hasPrevPage = computed(() => page.value > 1)
 const searchMode = computed(() => data.value?.mode ?? 'BROWSE')
-const elapsedMs = computed(() => data.value?.elapsedMs ?? 0)
 
-function triggerTextSearch() {
+function handleSearchText() {
   page.value = 1
-  selectedIds.value = new Set()
-  activeQuery.value = {
-    kind: 'TEXT',
-    filters: { ...filterState.value },
-    randomSeed: uuidv4(),
-  }
+  clearSelection()
+  activeQuery.value = { kind: 'TEXT', form: { ...formState.value }, randomSeed: uuidv4() }
+  if (isMobile.value) collapsed.value = true
 }
 
-function resetAll() {
-  filterState.value = {
+function handleSearchImage(payload: { file: File; threshold: number }) {
+  page.value = 1
+  clearSelection()
+  activeQuery.value = { kind: 'IMAGE', file: payload.file, threshold: payload.threshold, seed: uuidv4() }
+  if (isMobile.value) collapsed.value = true
+}
+
+function handleFindSimilar(source: { id: number; title: string; thumbnailUrl: string }) {
+  page.value = 1
+  clearSelection()
+  activeQuery.value = { kind: 'SIMILAR', sourceImage: source, threshold: 0.0, seed: uuidv4() }
+}
+
+function handleReset() {
+  formState.value = {
     query: '',
     mode: 'HYBRID',
     tags: '',
@@ -108,49 +151,138 @@ function resetAll() {
     sortBy: 'createdAt',
     sortDirection: 'DESC',
   }
-  triggerTextSearch()
+  searchTab.value = 'TEXT'
+  handleSearchText()
 }
 
-function handleImageSearch(payload: { file: File; threshold: number }) {
-  page.value = 1
-  selectedIds.value = new Set()
-  activeQuery.value = {
-    kind: 'IMAGE',
-    file: payload.file,
-    threshold: payload.threshold,
-    seed: uuidv4(),
+function formatScore(img: ImageThumbnailDto): string | null {
+  if (img.score == null) return null
+  if (['SEMANTIC', 'IMAGE', 'SIMILAR'].includes(searchMode.value)) {
+    return `${Math.round(Math.max(0, Math.min(1, img.score)) * 100)}%`
   }
+  return null
 }
 
-function handleFindSimilar(img: ImageDto) {
-  page.value = 1
-  selectedIds.value = new Set()
-  activeQuery.value = {
-    kind: 'SIMILAR',
-    sourceImage: img,
-    threshold: 0.0,
-    seed: uuidv4(),
-  }
-}
+// ===== Selection, long-press, right-click menu =====
+const selectedIds = ref<Set<number>>(new Set())
+const isSelectionMode = computed(() => selectedIds.value.size > 0)
+const isAllSelected = computed(
+  () => images.value.length > 0 && images.value.every((img) => selectedIds.value.has(img.id))
+)
 
-// Selection helpers
-function toggleSelect(id: number) {
+function toggleSelection(id: number) {
   const next = new Set(selectedIds.value)
   if (next.has(id)) next.delete(id)
   else next.add(id)
   selectedIds.value = next
 }
 
+function clearSelection() {
+  selectedIds.value = new Set()
+}
+
 function toggleSelectAll() {
   const next = new Set(selectedIds.value)
-  const all = images.value.length > 0 && images.value.every((i) => next.has(i.id))
-  if (all) images.value.forEach((i) => next.delete(i.id))
-  else images.value.forEach((i) => next.add(i.id))
+  if (isAllSelected.value) images.value.forEach((img) => next.delete(img.id))
+  else images.value.forEach((img) => next.add(img.id))
   selectedIds.value = next
 }
 
-function clearSelect() {
-  selectedIds.value = new Set()
+const longPressTimer = ref<ReturnType<typeof setTimeout> | null>(null)
+const longPressTriggered = ref(false)
+
+function handlePointerDown(img: ImageThumbnailDto) {
+  longPressTriggered.value = false
+  longPressTimer.value = setTimeout(() => {
+    longPressTriggered.value = true
+    if (!selectedIds.value.has(img.id)) toggleSelection(img.id)
+  }, 500)
+}
+
+function handlePointerUp() {
+  if (longPressTimer.value) {
+    clearTimeout(longPressTimer.value)
+    longPressTimer.value = null
+  }
+}
+
+function handleImageClick(e: MouseEvent, img: ImageThumbnailDto) {
+  if (longPressTriggered.value) {
+    longPressTriggered.value = false
+    return
+  }
+  if (e.ctrlKey || e.metaKey || isSelectionMode.value) {
+    toggleSelection(img.id)
+  } else {
+    openDetail(img.id)
+  }
+}
+
+// Right-click menu
+const showDropdown = ref(false)
+const dropdownX = ref(0)
+const dropdownY = ref(0)
+const contextImage = ref<ImageThumbnailDto | null>(null)
+
+function handleContextMenu(e: MouseEvent, img: ImageThumbnailDto) {
+  e.preventDefault()
+  showDropdown.value = false
+  nextTick().then(() => {
+    dropdownX.value = e.clientX
+    dropdownY.value = e.clientY
+    contextImage.value = img
+    showDropdown.value = true
+  })
+}
+
+function renderIcon(icon: unknown) {
+  return () => h(NIcon, null, { default: () => h(icon as never) })
+}
+
+const dropdownOptions = computed(() => [
+  { label: '查看详情', key: 'view', icon: renderIcon(EyeOutline) },
+  { label: '查找相似图片', key: 'similar', icon: renderIcon(SearchOutline) },
+  {
+    label: contextImage.value && selectedIds.value.has(contextImage.value.id) ? '取消选中' : '选中图片',
+    key: 'select',
+    icon: renderIcon(CheckmarkCircle24Filled),
+  },
+  { label: '下载图片', key: 'download', icon: renderIcon(DownloadOutline) },
+  { label: '删除图片', key: 'delete', icon: renderIcon(TrashOutline) },
+])
+
+function handleDropdownSelect(key: string) {
+  showDropdown.value = false
+  const img = contextImage.value
+  if (!img) return
+  if (key === 'view') openDetail(img.id)
+  else if (key === 'similar') handleFindSimilar(img)
+  else if (key === 'select') toggleSelection(img.id)
+  else if (key === 'download') {
+    const link = document.createElement('a')
+    link.href = img.imageUrl
+    link.download = `${img.title}.${img.extension}`
+    document.body.appendChild(link)
+    link.click()
+    document.body.removeChild(link)
+  } else if (key === 'delete') {
+    dialog.warning({
+      title: '删除确认',
+      content: `确定要删除 "${img.title}" 吗？`,
+      positiveText: '确定',
+      negativeText: '取消',
+      onPositiveClick: async () => {
+        try {
+          await imagesApi.delete(img.id)
+          message.success('删除成功')
+          if (selectedIds.value.has(img.id)) toggleSelection(img.id)
+          refetch()
+        } catch (err) {
+          message.error(extractErrorMessage(err, '删除失败'))
+        }
+      },
+    })
+  }
 }
 
 // Batch actions
@@ -158,14 +290,14 @@ function handleBatchDelete() {
   const ids = Array.from(selectedIds.value)
   dialog.warning({
     title: '批量删除确认',
-    content: `确定永久删除选中的 ${ids.length} 张图片？`,
-    positiveText: '删除',
+    content: `确定要删除选中的 ${ids.length} 张图片吗？`,
+    positiveText: '确定',
     negativeText: '取消',
     onPositiveClick: async () => {
       try {
         await imagesApi.batchDelete(ids)
-        message.success(`已删除 ${ids.length} 张图片`)
-        clearSelect()
+        message.success('批量删除成功')
+        clearSelection()
         refetch()
       } catch (err) {
         message.error(extractErrorMessage(err, '批量删除失败'))
@@ -175,10 +307,9 @@ function handleBatchDelete() {
 }
 
 async function handleBatchDownload() {
-  const ids = Array.from(selectedIds.value)
   const loadingMsg = message.loading('正在打包下载...', { duration: 0 })
   try {
-    const blob = await imagesApi.batchDownload(ids)
+    const blob = await imagesApi.batchDownload(Array.from(selectedIds.value))
     const url = URL.createObjectURL(blob)
     const a = document.createElement('a')
     a.href = url
@@ -197,8 +328,8 @@ async function handleBatchDownload() {
 async function handleBatchTags() {
   try {
     const res = await analysisApi.batchTags(Array.from(selectedIds.value))
-    message.success(`已提交 ${res.enqueued} 张自动标签任务`)
-    clearSelect()
+    message.success(`已提交 ${res.enqueued} 个标签生成任务`)
+    clearSelection()
     queryClient.invalidateQueries({ queryKey: ['analysis-summary'] })
   } catch (err) {
     message.error(extractErrorMessage(err, '提交失败'))
@@ -208,51 +339,49 @@ async function handleBatchTags() {
 async function handleBatchVectors() {
   try {
     const res = await analysisApi.batchVectors(Array.from(selectedIds.value))
-    message.success(`已提交 ${res.enqueued} 张向量索引任务`)
-    clearSelect()
+    message.success(`已提交 ${res.enqueued} 个向量计算任务`)
+    clearSelection()
     queryClient.invalidateQueries({ queryKey: ['analysis-summary'] })
   } catch (err) {
     message.error(extractErrorMessage(err, '提交失败'))
   }
 }
 
-// Detail modal
+// ===== Detail lightbox =====
 const showDetail = ref(false)
-const detailImage = ref<ImageDto | null>(null)
+const selectedDetailImage = ref<ImageDto | null>(null)
 const detailLoading = ref(false)
 
-const currentIndex = computed(() =>
-  detailImage.value ? images.value.findIndex((i) => i.id === detailImage.value?.id) : -1
+const currentDetailIndex = computed(() =>
+  selectedDetailImage.value ? images.value.findIndex((i) => i.id === selectedDetailImage.value?.id) : -1
+)
+const hasPrevDetail = computed(() => currentDetailIndex.value > 0)
+const hasNextDetail = computed(
+  () => currentDetailIndex.value !== -1 && currentDetailIndex.value < images.value.length - 1
 )
 
-async function openDetailById(id: number) {
+async function openDetail(id: number) {
   showDetail.value = true
   detailLoading.value = true
   try {
-    detailImage.value = await imagesApi.get(id)
+    selectedDetailImage.value = await imagesApi.get(id)
   } catch (err) {
-    message.error(extractErrorMessage(err, '加载图片详情失败'))
+    message.error(extractErrorMessage(err, '获取图片详情失败'))
     showDetail.value = false
   } finally {
     detailLoading.value = false
   }
 }
 
-function handleOpenDetail(thumb: ImageThumbnailDto) {
-  openDetailById(thumb.id)
-}
-
 function handlePrevDetail() {
-  if (currentIndex.value > 0) openDetailById(images.value[currentIndex.value - 1]!.id)
+  if (hasPrevDetail.value) openDetail(images.value[currentDetailIndex.value - 1]!.id)
 }
 
 function handleNextDetail() {
-  if (currentIndex.value >= 0 && currentIndex.value < images.value.length - 1) {
-    openDetailById(images.value[currentIndex.value + 1]!.id)
-  }
+  if (hasNextDetail.value) openDetail(images.value[currentDetailIndex.value + 1]!.id)
 }
 
-// Global drag-and-drop & Ctrl+V paste upload
+// ===== Global drag-drop & paste upload =====
 const dragging = ref(false)
 let dragCounter = 0
 
@@ -277,7 +406,7 @@ function onDrop(e: DragEvent) {
 }
 
 function onGlobalPaste(e: ClipboardEvent) {
-  if (showDetail.value) return
+  if (showDetail.value || searchTab.value === 'IMAGE') return
   const tag = (e.target as HTMLElement)?.tagName
   if (tag === 'INPUT' || tag === 'TEXTAREA') return
   const files: File[] = []
@@ -298,96 +427,220 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
 </script>
 
 <template>
-  <div
-    class="relative flex h-full w-full flex-col"
+  <n-layout
+    has-sider
+    class="h-full w-full min-h-0 min-w-0 relative"
     @dragenter.prevent="onDragEnter"
     @dragover.prevent
     @dragleave.prevent="onDragLeave"
     @drop.prevent="onDrop"
   >
-    <AppHeader @brand-click="resetAll">
-      <SearchOmnibar
-        v-model="filterState"
-        @search="triggerTextSearch"
-        @reset="resetAll"
-        @image-search="handleImageSearch"
+    <n-layout-sider
+      bordered
+      collapse-mode="transform"
+      :collapsed-width="0"
+      :collapsed="collapsed"
+      @update:collapsed="(v) => (collapsed = v)"
+      :native-scrollbar="false"
+      :class="isMobile ? 'z-50 absolute h-full shadow-xl' : 'z-10'"
+      :width="270"
+    >
+      <SearchSider
+        v-model:form="formState"
+        v-model:search-tab="searchTab"
+        @search-text="handleSearchText"
+        @search-image="handleSearchImage"
+        @reset="handleReset"
       />
-    </AppHeader>
+    </n-layout-sider>
 
-    <!-- Context banners (degraded / similar / image search) -->
-    <div v-if="data?.degraded || activeQuery.kind !== 'TEXT'" class="space-y-2 px-4 pt-3">
-      <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable>
-        {{ data.degradedReason }}
-      </n-alert>
+    <div v-if="isMobile && !collapsed" class="absolute inset-0 bg-black/50 z-40" @click="collapsed = true" />
 
-      <div
-        v-if="activeQuery.kind === 'SIMILAR'"
-        class="flex items-center justify-between rounded-xl border border-sky-200 bg-sky-50 px-3.5 py-2 text-xs dark:border-sky-900 dark:bg-sky-950/40"
-      >
-        <div class="flex items-center gap-2.5">
-          <img :src="activeQuery.sourceImage.thumbnailUrl" class="h-8 w-8 rounded object-cover" />
-          <span>正在查看与 <strong>{{ activeQuery.sourceImage.title }}</strong> 相似的图片</span>
+    <n-layout class="h-full w-full min-h-0 min-w-0" content-style="display: flex; flex-direction: column; height: 100%;">
+      <!-- 顶部工具栏（还原原版清爽交互） -->
+      <n-layout-header bordered class="px-3 py-2.5 flex justify-between items-center gap-2">
+        <div class="flex items-center gap-2 min-w-0">
+          <template v-if="isSelectionMode">
+            <n-button circle secondary size="small" @click="clearSelection">
+              <template #icon><n-icon><CloseCircleOutline /></n-icon></template>
+            </n-button>
+            <span class="text-sm font-medium whitespace-nowrap">已选中 {{ selectedIds.size }} 项</span>
+          </template>
+          <template v-else>
+            <n-button quaternary circle size="small" @click="collapsed = !collapsed" aria-label="展开/折叠筛选栏">
+              <template #icon><n-icon><FilterOutline /></n-icon></template>
+            </n-button>
+
+            <div v-if="activeQuery.kind === 'SIMILAR'" class="flex items-center gap-2 text-xs truncate">
+              <img :src="activeQuery.sourceImage.thumbnailUrl" class="h-6 w-6 rounded object-cover shrink-0" />
+              <span class="truncate">相似图片：{{ activeQuery.sourceImage.title }}</span>
+              <n-button size="tiny" secondary @click="handleReset">返回全部</n-button>
+            </div>
+            <div v-else-if="activeQuery.kind === 'IMAGE'" class="flex items-center gap-2 text-xs truncate">
+              <span class="truncate">以图搜图：{{ activeQuery.file.name }}</span>
+              <n-button size="tiny" secondary @click="handleReset">返回全部</n-button>
+            </div>
+          </template>
         </div>
-        <n-button size="tiny" secondary @click="resetAll">返回全部图库</n-button>
-      </div>
 
-      <div
-        v-else-if="activeQuery.kind === 'IMAGE'"
-        class="flex items-center justify-between rounded-xl border border-emerald-200 bg-emerald-50 px-3.5 py-2 text-xs dark:border-emerald-900 dark:bg-emerald-950/40"
-      >
-        <span>正在查看以图搜图结果：<strong>{{ activeQuery.file.name }}</strong>（相似度 ≥ {{ Math.round(activeQuery.threshold * 100) }}%）</span>
-        <n-button size="tiny" secondary @click="resetAll">返回全部图库</n-button>
-      </div>
-    </div>
+        <div class="flex flex-wrap justify-end gap-1.5 shrink-0">
+          <n-button size="small" secondary @click="toggleSelectAll">
+            {{ isAllSelected ? '取消全选' : '全选' }}
+          </n-button>
+          <n-button size="small" type="info" secondary :disabled="!isSelectionMode" @click="handleBatchDownload">
+            <template #icon><n-icon><DownloadOutline /></n-icon></template>
+            下载
+          </n-button>
+          <n-button size="small" type="primary" secondary :disabled="!isSelectionMode" @click="handleBatchTags">
+            <template #icon><n-icon><PricetagOutline /></n-icon></template>
+            生成标签
+          </n-button>
+          <n-button size="small" type="primary" secondary :disabled="!isSelectionMode" @click="handleBatchVectors">
+            <template #icon><n-icon><HardwareChipOutline /></n-icon></template>
+            计算向量
+          </n-button>
+          <n-button size="small" type="error" secondary :disabled="!isSelectionMode" @click="handleBatchDelete">
+            <template #icon><n-icon><TrashOutline /></n-icon></template>
+            删除
+          </n-button>
+        </div>
+      </n-layout-header>
 
-    <div class="min-h-0 flex-1">
-      <ImageGrid
-        :images="images"
-        :loading="isLoading"
-        :selected-ids="selectedIds"
-        :search-mode="searchMode"
-        :elapsed-ms="elapsedMs"
-        :page="page"
-        :has-next="hasNext"
-        @open="handleOpenDetail"
-        @toggle-select="toggleSelect"
-        @toggle-all="toggleSelectAll"
-        @clear-select="clearSelect"
-        @batch-delete="handleBatchDelete"
-        @batch-download="handleBatchDownload"
-        @batch-tags="handleBatchTags"
-        @batch-vectors="handleBatchVectors"
-        @prev-page="page = Math.max(1, page - 1)"
-        @next-page="page += 1"
-      />
-    </div>
+      <!-- 主图库网格 -->
+      <n-layout-content :native-scrollbar="false" content-style="padding: 16px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
+        <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="mb-4">
+          {{ data.degradedReason }}
+        </n-alert>
 
-    <!-- Detail modal -->
-    <ImageDetailModal
+        <div v-if="isLoading && !images.length" class="flex justify-center items-center h-full min-h-[260px]">
+          <n-spin size="large" />
+        </div>
+
+        <div v-else-if="images.length === 0" class="flex justify-center items-center h-full min-h-[260px]">
+          <n-empty description="未找到图片（可直接拖拽或 Ctrl+V 粘贴图片上传）" />
+        </div>
+
+        <div
+          v-else
+          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4"
+        >
+          <div
+            v-for="image in images"
+            :key="image.id"
+            class="relative group min-w-0 cursor-pointer rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-shadow bg-gray-200 dark:bg-neutral-800 aspect-square border-2"
+            :class="selectedIds.has(image.id) ? 'border-emerald-500 ring-2 ring-emerald-500/30' : 'border-transparent'"
+            @click="handleImageClick($event, image)"
+            @pointerdown="handlePointerDown(image)"
+            @pointerup="handlePointerUp"
+            @pointerleave="handlePointerUp"
+            @contextmenu="handleContextMenu($event, image)"
+          >
+            <img
+              :src="image.thumbnailUrl"
+              :alt="image.title || 'image'"
+              class="w-full h-full object-cover transition-transform duration-200 select-none"
+              :class="{ 'scale-90': selectedIds.has(image.id) }"
+              loading="lazy"
+              decoding="async"
+              draggable="false"
+            />
+
+            <div v-if="selectedIds.has(image.id)" class="absolute inset-0 bg-emerald-500/15 pointer-events-none" />
+
+            <!-- 选中框（多选模式常驻，平时悬浮显示） -->
+            <div
+              class="absolute top-2 right-2 z-10 transition-opacity"
+              :class="isSelectionMode ? 'opacity-100' : 'opacity-0 group-hover:opacity-100'"
+              @click.stop="toggleSelection(image.id)"
+            >
+              <n-icon
+                size="22"
+                :class="selectedIds.has(image.id) ? 'text-emerald-500 bg-white rounded' : 'text-white/85 drop-shadow'"
+              >
+                <Checkbox v-if="selectedIds.has(image.id)" />
+                <SquareOutline v-else />
+              </n-icon>
+            </div>
+
+            <!-- 仅在分析中/异常/有相似度分时显示小角标，正常图片画面零遮挡 -->
+            <div class="absolute top-2 left-2 z-10 flex gap-1">
+              <span
+                v-if="formatScore(image)"
+                class="px-1.5 py-0.5 rounded bg-black/65 text-white text-[11px] font-medium backdrop-blur-sm"
+              >
+                {{ formatScore(image) }}
+              </span>
+              <span
+                v-if="image.status === 'ANALYZING'"
+                class="px-1.5 py-0.5 rounded bg-sky-500/90 text-white text-[11px] font-medium"
+              >
+                分析中
+              </span>
+              <span
+                v-else-if="image.status === 'ERROR'"
+                class="px-1.5 py-0.5 rounded bg-amber-500/90 text-black text-[11px] font-medium"
+              >
+                异常
+              </span>
+            </div>
+
+            <div class="absolute bottom-0 left-0 right-0 bg-gradient-to-t from-black/75 to-transparent p-2 opacity-0 group-hover:opacity-100 transition-opacity">
+              <p class="text-white text-xs truncate m-0">{{ image.title }}</p>
+            </div>
+          </div>
+        </div>
+      </n-layout-content>
+
+      <!-- 底部分页栏（原版风格） -->
+      <n-layout-footer bordered class="px-4 py-2.5">
+        <div class="flex justify-center items-center gap-3">
+          <n-button size="small" secondary :disabled="!hasPrevPage || isLoading" @click="page -= 1">上一页</n-button>
+          <span class="text-xs text-gray-500">第 {{ page }} 页 · {{ data?.elapsedMs ?? 0 }} ms</span>
+          <n-button size="small" secondary :disabled="!hasNextPage || isLoading" @click="page += 1">下一页</n-button>
+          <n-select
+            v-model:value="pageSize"
+            :options="pageSizeOptions"
+            size="small"
+            class="w-24"
+            @update:value="page = 1"
+          />
+        </div>
+      </n-layout-footer>
+    </n-layout>
+
+    <ImageDetail
+      v-if="showDetail"
       v-model:show="showDetail"
-      :image="detailImage"
+      v-model:image="selectedDetailImage"
       :loading="detailLoading"
-      :has-prev="currentIndex > 0"
-      :has-next="currentIndex >= 0 && currentIndex < images.length - 1"
-      @updated="(img) => { detailImage = img; refetch() }"
-      @deleted="() => refetch()"
-      @find-similar="handleFindSimilar"
+      :has-prev="hasPrevDetail"
+      :has-next="hasNextDetail"
       @prev="handlePrevDetail"
       @next="handleNextDetail"
+      @find-similar="handleFindSimilar"
+      @refresh="refetch"
     />
 
-    <!-- Floating upload & AI analysis dock -->
-    <UploadProgressDock @analysis-finished="refetch()" />
+    <n-dropdown
+      placement="bottom-start"
+      trigger="manual"
+      :x="dropdownX"
+      :y="dropdownY"
+      :options="dropdownOptions"
+      :show="showDropdown"
+      :on-clickoutside="() => (showDropdown = false)"
+      @select="handleDropdownSelect"
+    />
 
-    <!-- Full-window drag-and-drop overlay -->
+    <!-- 全局拖拽上传提示蒙层 -->
     <div
       v-if="dragging"
-      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-emerald-600/20 backdrop-blur-sm"
+      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
     >
-      <div class="rounded-2xl border-2 border-dashed border-emerald-500 bg-white/95 px-10 py-8 text-center shadow-2xl dark:bg-zinc-900/95">
-        <div class="text-lg font-semibold text-emerald-600 dark:text-emerald-400">松开鼠标，立即上传图片</div>
-        <div class="mt-1 text-xs text-slate-500">自动去重并交由后台 AI 建立标签与语义索引</div>
+      <div class="rounded-xl border-2 border-dashed border-gray-300 bg-white dark:bg-neutral-900 px-8 py-6 text-center shadow-2xl">
+        <div class="text-base font-semibold">松开即可上传图片</div>
+        <div class="mt-1 text-xs text-gray-500">自动去重并在后台建立标签与语义索引</div>
       </div>
     </div>
-  </div>
+  </n-layout>
 </template>

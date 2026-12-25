@@ -1,14 +1,10 @@
 <script setup lang="ts">
 import { computed, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { NButton, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
-import { ChevronDown24Regular, ChevronUp24Regular, Dismiss24Regular, ArrowSync24Regular } from '@vicons/fluent'
+import { NButton, NCard, NIcon, NProgress, NTag, useMessage } from 'naive-ui'
+import { ArrowSync24Regular, ChevronDown24Regular, ChevronUp24Regular, Dismiss24Regular } from '@vicons/fluent'
 import { analysisApi } from '../../api/analysis'
 import { useUploadStore } from '../../stores/upload'
-
-const emit = defineEmits<{
-  (e: 'analysis-finished'): void
-}>()
 
 const message = useMessage()
 const queryClient = useQueryClient()
@@ -31,7 +27,8 @@ const aiFailed = computed(() => summary.value?.failedCount ?? 0)
 
 watch(aiActive, (now, prev) => {
   if (prev > 0 && now === 0) {
-    emit('analysis-finished')
+    queryClient.invalidateQueries({ queryKey: ['gallery'] })
+    queryClient.invalidateQueries({ queryKey: ['models'] })
   }
 })
 
@@ -66,39 +63,32 @@ function dismiss() {
 </script>
 
 <template>
-  <transition name="fade">
-    <div
-      v-if="visible"
-      class="fixed bottom-4 right-4 z-40 w-80 max-w-[calc(100vw-2rem)] overflow-hidden rounded-xl border border-slate-200 bg-white/95 shadow-xl backdrop-blur dark:border-zinc-700 dark:bg-zinc-900/95"
-    >
-      <!-- Header bar -->
-      <div
-        class="flex cursor-pointer items-center justify-between px-3.5 py-2.5 select-none"
-        @click="expanded = !expanded"
-      >
-        <div class="flex items-center gap-2 text-xs font-medium">
+  <div v-if="visible" class="fixed bottom-4 right-4 z-40 w-80 max-w-[calc(100vw-2rem)]">
+    <n-card size="small" class="shadow-lg" content-style="padding: 10px 12px;">
+      <div class="flex cursor-pointer items-center justify-between select-none" @click="expanded = !expanded">
+        <div class="flex items-center gap-2 text-xs font-medium min-w-0">
           <span
             v-if="uploadStore.isUploading || aiActive > 0"
-            class="h-2 w-2 animate-pulse rounded-full bg-emerald-500"
+            class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-blue-500"
           />
-          <span v-else-if="aiFailed > 0 || uploadStore.errors.length > 0" class="h-2 w-2 rounded-full bg-amber-500" />
-          <span v-else class="h-2 w-2 rounded-full bg-slate-400" />
+          <span v-else-if="aiFailed > 0 || uploadStore.errors.length > 0" class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
+          <span v-else class="h-2 w-2 shrink-0 rounded-full bg-gray-400" />
 
-          <span v-if="uploadStore.isUploading">
+          <span class="truncate" v-if="uploadStore.isUploading">
             上传中 ({{ uploadStore.completedCount + uploadStore.duplicateCount }}/{{ uploadStore.totalEnqueued }})
           </span>
-          <span v-else-if="aiActive > 0">
-            后台 AI 分析中 · 剩余 {{ aiActive }}
+          <span class="truncate" v-else-if="aiActive > 0">
+            后台分析中 · 剩余 {{ aiActive }}
           </span>
-          <span v-else-if="aiFailed > 0 || uploadStore.errors.length > 0">
+          <span class="truncate" v-else-if="aiFailed > 0 || uploadStore.errors.length > 0">
             任务异常 ({{ aiFailed + uploadStore.errors.length }})
           </span>
-          <span v-else>
-            本次上传完成 ({{ uploadStore.completedCount }} 新增{{ uploadStore.duplicateCount ? `，${uploadStore.duplicateCount} 重复` : '' }})
+          <span class="truncate" v-else>
+            上传完成（新增 {{ uploadStore.completedCount }}{{ uploadStore.duplicateCount ? `，跳过重复 ${uploadStore.duplicateCount}` : '' }}）
           </span>
         </div>
 
-        <div class="flex items-center gap-1">
+        <div class="flex items-center gap-1 shrink-0 ml-2">
           <n-button text size="tiny" @click.stop="expanded = !expanded">
             <template #icon>
               <n-icon>
@@ -118,37 +108,27 @@ function dismiss() {
         </div>
       </div>
 
-      <!-- Compact upload bar when uploading -->
-      <div v-if="uploadStore.isUploading" class="px-3.5 pb-2.5">
+      <div v-if="uploadStore.isUploading" class="mt-2">
         <n-progress type="line" :percentage="uploadPercent" :show-indicator="false" :height="5" />
       </div>
 
-      <!-- Expanded details -->
-      <div v-if="expanded" class="max-h-72 space-y-3 overflow-y-auto border-t border-slate-100 px-3.5 py-3 text-xs dark:border-zinc-800">
-        <!-- Upload summary -->
+      <div v-if="expanded" class="mt-3 max-h-64 space-y-3 overflow-y-auto border-t border-gray-200 dark:border-neutral-800 pt-2.5 text-xs">
         <div v-if="uploadStore.hasActivity" class="space-y-1.5">
-          <div class="flex items-center justify-between text-slate-500">
+          <div class="flex items-center justify-between text-gray-500">
             <span>本次上传</span>
-            <span>新增 {{ uploadStore.completedCount }} · 跳过重复 {{ uploadStore.duplicateCount }}</span>
+            <span>新增 {{ uploadStore.completedCount }} · 重复 {{ uploadStore.duplicateCount }}</span>
           </div>
-          <div v-if="uploadStore.errors.length > 0" class="space-y-1">
-            <div
-              v-for="err in uploadStore.errors.slice(0, 5)"
-              :key="err.id"
-              class="rounded bg-red-50 px-2 py-1 text-red-600 dark:bg-red-950/40 dark:text-red-400"
-            >
-              <div class="truncate font-medium">{{ err.filename }}</div>
-              <div class="truncate opacity-80">{{ err.reason }}</div>
-            </div>
+          <div v-for="err in uploadStore.errors.slice(0, 5)" :key="err.id" class="text-red-500">
+            <div class="truncate font-medium">{{ err.filename }}</div>
+            <div class="truncate opacity-80">{{ err.reason }}</div>
           </div>
         </div>
 
-        <!-- Server AI queue summary -->
         <div class="space-y-2">
-          <div class="flex items-center justify-between text-slate-500">
-            <span>AI 分析队列</span>
+          <div class="flex items-center justify-between text-gray-500">
+            <span>后台分析队列</span>
             <div class="flex gap-1.5">
-              <n-tag size="tiny" :type="aiActive > 0 ? 'info' : 'default'">进行/排队 {{ aiActive }}</n-tag>
+              <n-tag size="tiny" :type="aiActive > 0 ? 'info' : 'default'">队列 {{ aiActive }}</n-tag>
               <n-tag v-if="aiFailed > 0" size="tiny" type="error">失败 {{ aiFailed }}</n-tag>
             </div>
           </div>
@@ -157,13 +137,13 @@ function dismiss() {
             <div
               v-for="job in summary.failedJobs.slice(0, 6)"
               :key="job.id"
-              class="rounded bg-amber-50 px-2 py-1 text-amber-800 dark:bg-amber-950/40 dark:text-amber-300"
+              class="rounded border border-gray-200 dark:border-neutral-800 px-2 py-1"
             >
               <div class="flex justify-between gap-2">
                 <span class="truncate font-medium">{{ job.imageTitle }}</span>
-                <span class="shrink-0 opacity-70">{{ job.capability }}</span>
+                <span class="shrink-0 text-gray-500">{{ job.capability }}</span>
               </div>
-              <div class="truncate opacity-80">{{ job.errorMessage || '推理失败' }}</div>
+              <div class="truncate text-red-500">{{ job.errorMessage || '推理失败' }}</div>
             </div>
 
             <div class="flex justify-end gap-2 pt-1">
@@ -178,6 +158,6 @@ function dismiss() {
           </div>
         </div>
       </div>
-    </div>
-  </transition>
+    </n-card>
+  </div>
 </template>

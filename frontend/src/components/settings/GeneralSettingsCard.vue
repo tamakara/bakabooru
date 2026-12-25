@@ -14,7 +14,6 @@ const appConfig = useAppConfigStore()
 const siteTitle = ref('智能数字资产管理系统')
 const tagThreshold = ref(0.61)
 const hfEndpoint = ref('')
-
 const passwordForm = ref({ password: '', confirm: '' })
 
 const { data } = useQuery({
@@ -44,7 +43,7 @@ const saveSettingsMutation = useMutation({
   onSuccess: async (updated) => {
     await queryClient.invalidateQueries({ queryKey: ['settings'] })
     appConfig.setSiteTitle(updated['app.site-title'])
-    message.success('设置已保存并即时生效')
+    message.success('设置已保存')
   },
   onError: (err) => message.error(extractErrorMessage(err, '保存失败')),
 })
@@ -54,9 +53,9 @@ const savePasswordMutation = useMutation({
   onSuccess: async () => {
     passwordForm.value = { password: '', confirm: '' }
     await appConfig.refreshStatus()
-    message.success('访问密码已更新')
+    message.success('密码已更新')
   },
-  onError: (err) => message.error(extractErrorMessage(err, '修改密码失败')),
+  onError: (err) => message.error(extractErrorMessage(err, '更新密码失败')),
 })
 
 function handleUpdatePassword() {
@@ -70,52 +69,52 @@ function handleUpdatePassword() {
 
 <template>
   <div class="space-y-4">
-    <n-card title="基础偏好" size="small">
-      <n-form label-placement="top" size="small">
+    <n-card size="small" title="基础设置">
+      <n-form label-placement="top" size="medium">
         <div class="grid grid-cols-1 gap-x-5 sm:grid-cols-2">
-          <n-form-item label="站点名称（顶部标题）">
+          <n-form-item label="站点名称">
             <n-input v-model:value="siteTitle" placeholder="例如：智能数字资产管理系统 或 BaKaBooru" />
           </n-form-item>
 
-          <n-form-item label="自动标签置信度阈值 (0~1)">
+          <n-form-item label="标签置信度阈值">
             <n-input-number v-model:value="tagThreshold" :min="0" :max="1" :step="0.01" :precision="2" class="w-full" />
           </n-form-item>
         </div>
 
-        <n-form-item label="模型下载镜像源（留空使用 Hugging Face 官方源）">
+        <n-form-item label="模型下载源（留空默认官方 https://huggingface.co）">
           <div class="flex w-full flex-col gap-2">
-            <n-input v-model:value="hfEndpoint" placeholder="https://hf-mirror.com" clearable />
-            <div class="flex gap-2">
+            <n-input v-model:value="hfEndpoint" placeholder="https://huggingface.co 或 https://hf-mirror.com" clearable />
+            <n-space size="small">
               <n-button size="tiny" secondary @click="hfEndpoint = ''">官方源</n-button>
               <n-button size="tiny" secondary @click="hfEndpoint = 'https://hf-mirror.com'">国内镜像 (hf-mirror.com)</n-button>
-            </div>
+            </n-space>
           </div>
         </n-form-item>
       </n-form>
 
       <template #footer>
         <n-space justify="end">
-          <n-button type="primary" size="small" :loading="saveSettingsMutation.isPending.value" @click="saveSettingsMutation.mutate()">
-            保存偏好
+          <n-button type="primary" :loading="saveSettingsMutation.isPending.value" @click="saveSettingsMutation.mutate()">
+            保存设置
           </n-button>
         </n-space>
       </template>
     </n-card>
 
-    <n-card title="访问密码" size="small">
-      <n-form label-placement="top" size="small">
+    <n-card size="small" title="安全设置">
+      <n-form label-placement="top" size="medium">
         <div class="grid grid-cols-1 gap-x-5 sm:grid-cols-2">
           <n-form-item label="新密码（留空则关闭登录校验）">
             <n-input v-model:value="passwordForm.password" type="password" show-password-on="click" placeholder="输入新密码" />
           </n-form-item>
-          <n-form-item label="确认新密码">
-            <n-input v-model:value="passwordForm.confirm" type="password" show-password-on="click" placeholder="再次输入" @keydown.enter="handleUpdatePassword" />
+          <n-form-item label="确认密码">
+            <n-input v-model:value="passwordForm.confirm" type="password" show-password-on="click" placeholder="再次输入密码" @keyup.enter="handleUpdatePassword" />
           </n-form-item>
         </div>
       </n-form>
       <template #footer>
         <n-space justify="end">
-          <n-button type="primary" size="small" :loading="savePasswordMutation.isPending.value" @click="handleUpdatePassword">
+          <n-button type="primary" :loading="savePasswordMutation.isPending.value" @click="handleUpdatePassword">
             更新密码
           </n-button>
         </n-space>
