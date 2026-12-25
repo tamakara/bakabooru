@@ -1,0 +1,58 @@
+from __future__ import annotations
+
+from abc import ABC, abstractmethod
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Literal
+
+import numpy as np
+from PIL import Image
+
+ModelType = Literal["EMBEDDING", "TAGGER"]
+
+
+@dataclass(frozen=True)
+class ModelSpec:
+    id: str
+    name: str
+    type: ModelType
+    repo_id: str
+    adapter: str
+    description: str
+    languages: list[str]
+    vram_hint: str
+    dimension: int | None = None
+    allow_patterns: list[str] = field(default_factory=list)
+    required_files: list[str] = field(default_factory=list)
+    options: dict[str, object] = field(default_factory=dict)
+
+    @property
+    def huggingface_url(self) -> str:
+        return f"https://huggingface.co/{self.repo_id}"
+
+
+class BaseModelAdapter(ABC):
+    def __init__(self, spec: ModelSpec, model_dir: Path, providers: list[str]):
+        self.spec = spec
+        self.model_dir = model_dir
+        self.providers = providers
+
+    @abstractmethod
+    def close(self) -> None:
+        """Release underlying ONNX sessions and memory."""
+
+
+class BaseEmbeddingAdapter(BaseModelAdapter):
+    @abstractmethod
+    def encode_text(self, text: str) -> np.ndarray:
+        """Return an L2-normalized 1D float32 embedding vector."""
+
+    @abstractmethod
+    def encode_image(self, image: Image.Image) -> np.ndarray:
+        """Return an L2-normalized 1D float32 embedding vector."""
+
+
+class BaseTaggerAdapter(BaseModelAdapter):
+    @abstractmethod
+    def predict_tags(self, image: Image.Image, threshold: float = 0.61) -> dict[str, float]:
+        """Return mapping of tag_name -> confidence score."""

@@ -1,0 +1,162 @@
+package com.tamakara.bakabooru.module.model.client;
+
+import com.tamakara.bakabooru.config.InferenceProperties;
+import org.springframework.core.ParameterizedTypeReference;
+import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.MediaType;
+import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.stereotype.Component;
+import org.springframework.util.LinkedMultiValueMap;
+import org.springframework.util.MultiValueMap;
+import org.springframework.web.client.RestClient;
+import org.springframework.web.multipart.MultipartFile;
+
+import java.io.IOException;
+import java.time.Duration;
+import java.util.HashMap;
+import java.util.List;
+import java.util.Map;
+
+@Component
+public class InferenceClient {
+
+    private final RestClient searchClient;
+    private final RestClient analysisClient;
+
+    public InferenceClient(InferenceProperties props) {
+        String baseUrl = props.getUrl().replaceAll("/+$", "");
+        this.searchClient = buildClient(baseUrl, props.getSearchTimeoutMs());
+        this.analysisClient = buildClient(baseUrl, props.getAnalysisTimeoutMs());
+    }
+
+    private RestClient buildClient(String baseUrl, int readTimeoutMs) {
+        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
+        factory.setConnectTimeout(Duration.ofSeconds(5));
+        factory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
+        return RestClient.builder()
+                .baseUrl(baseUrl)
+                .requestFactory(factory)
+                .build();
+    }
+
+    public List<RemoteModelInfo> listModels() {
+        List<RemoteModelInfo> list = searchClient.get()
+                .uri("/v1/models")
+                .retrieve()
+                .body(new ParameterizedTypeReference<>() {});
+        return list == null ? List.of() : list;
+    }
+
+    public RemoteModelInfo downloadModel(String modelId, String hfEndpoint, boolean autoLoad) {
+        Map<String, Object> body = new HashMap<>();
+        body.put("autoLoad", autoLoad);
+        if (hfEndpoint != null && !hfEndpoint.isBlank()) {
+            body.put("hfEndpoint", hfEndpoint);
+        }
+        return searchClient.post()
+                .uri("/v1/models/{id}/download", modelId)
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(body)
+                .retrieve()
+                .body(RemoteModelInfo.class);
+    }
+
+    public RemoteModelInfo loadModel(String modelId) {
+        return analysisClient.post()
+                .uri("/v1/models/{id}/load", modelId)
+                .retrieve()
+                .body(RemoteModelInfo.class);
+    }
+
+    public RemoteModelInfo unloadModel(String modelId) {
+        return searchClient.post()
+                .uri("/v1/models/{id}/unload", modelId)
+                .retrieve()
+                .body(RemoteModelInfo.class);
+    }
+
+    public RemoteModelInfo deleteModel(String modelId) {
+        return searchClient.delete()
+                .uri("/v1/models/{id}", modelId)
+                .retrieve()
+                .body(RemoteModelInfo.class);
+    }
+
+    public EmbeddingResponse encodeText(String query, String modelId) {
+        return searchClient.post()
+                .uri("/v1/embeddings/text")
+                .contentType(MediaType.APPLICATION_JSON)
+                .body(Map.of("query", query, "model_id", modelId))
+                .retrieve()
+                .body(EmbeddingResponse.class);
+    }
+
+    public EmbeddingResponse encodeImageFile(MultipartFile file, String modelId) throws IOException {
+        String filename = file.getOriginalFilename() != null ? file.getOriginalFilename() : "query.jpg";
+        return searchClient.post()
+                .uri("/v1/embeddings/image-file?model_id={modelId}", modelId)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(multipartFile(file.getBytes(), filename))
+                .retrieve()
+                .body(EmbeddingResponse.class);
+    }
+
+    public TagAnalyzeResponse analyzeTags(byte[] imageBytes, String filename, String modelId, double threshold) {
+        return analysisClient.post()
+                .uri("/v1/images/tags?model_id={modelId}&threshold={threshold}", modelId, threshold)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(multipartFile(imageBytes, filename))
+                .retrieve()
+                .body(TagAnalyzeResponse.class);
+    }
+
+    public VectorAnalyzeResponse analyzeVectors(byte[] imageBytes, String filename, String modelId) {
+        return analysisClient.post()
+                .uri("/v1/images/vectors?model_id={modelId}", modelId)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(multipartFile(imageBytes, filename))
+                .retrieve()
+                .body(VectorAnalyzeResponse.class);
+    }
+
+    private MultiValueMap<String, Object> multipartFile(byte[] bytes, String filename) {
+        String safeName = (filename != null && !filename.isBlank()) ? filename : "image.bin";
+        ByteArrayResource resource = new ByteArrayResource(bytes) {
+            @Override
+            public String getFilename() {
+                return safeName;
+            }
+        };
+        MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        body.add("file", resource);
+        return body;
+    }
+
+    public record RemoteModelInfo(
+            String id,
+            String name,
+            String type,
+            Integer dimension,
+            String description,
+            List<String> languages,
+            String vramHint,
+            String huggingFaceUrl,
+            String state,
+            boolean loaded,
+            double downloadProgress,
+            long downloadedBytes,
+            long totalBytes,
+            String currentFile,
+            String errorMessage
+    ) {
+    }
+
+    public record EmbeddingResponse(String model_id, int dimension, List<Double> embedding) {
+    }
+
+    public record TagAnalyzeResponse(String model_id, Map<String, Double> tags) {
+    }
+
+    public record VectorAnalyzeResponse(String model_id, int dimension, List<Double> embedding) {
+    }
+}

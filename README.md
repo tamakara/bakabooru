@@ -1,58 +1,50 @@
-# BaKaBooru
+# 智能数字资产管理系统（BaKaBooru v2）
 
-BaKaBooru 是一个基于 Docker Compose 的自托管图库系统，支持图片归档、标签管理、自动分析、CLIP 语义搜索和以图搜图。图片、业务数据和模型缓存均保留在用户自己的基础设施中。
+一个结构对称、优雅解耦、支持中英文多模态混合检索的自托管数字资产管理系统。只需一条 `docker compose up -d --build`，无需手工配置 `.env`，开箱即用。
 
 ![Java](https://img.shields.io/badge/Java-21-b07219?style=flat-square&logo=openjdk)
 ![Spring Boot](https://img.shields.io/badge/Spring%20Boot-3.5-6db33f?style=flat-square&logo=springboot)
 ![Python](https://img.shields.io/badge/Python-3.12-3776ab?style=flat-square&logo=python)
 ![Vue.js](https://img.shields.io/badge/Vue.js-3.4-4FC08D?style=flat-square&logo=vuedotjs)
-![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16-4169E1?style=flat-square&logo=postgresql)
+![PostgreSQL](https://img.shields.io/badge/PostgreSQL-16%20%2B%20pgvector-4169E1?style=flat-square&logo=postgresql)
 
-## 能力
+## 核心架构特性
 
-- 上传后自动计算 SHA-256、查重、解析元数据、归档原图和生成缩略图。
-- 使用模型服务生成标签、图像向量和文本向量。
-- 按标签、关键词、状态、尺寸、文件大小和模型向量筛选图片。
-- 支持语义搜索、以图搜图、批量分析和失败重试。
-- 支持模型目录查看、模型下载，以及分别启用一个标签模型和一个 CLIP 模型。
-- 模型管理中可分别为每个模型设置推理并发数；启用模型后上传、分析和搜索自动使用它。
+- **清晰对称的分层结构**：顶层分为 `frontend/` 与 `backend/`，`backend/` 下解耦为 `core/`（Java 核心业务）与 `inference/`（Python 无状态推理引擎）。
+- **可插拔 `ObjectStorage` 存储抽象**：业务层与底层存储完全解耦，支持 `s3`（默认内网私有 MinIO，也可直连阿里云 OSS / Cloudflare R2，不暴露端口、不开公开桶、不经 staging 拷贝）与 `local`（本地分片目录）一键切换；浏览器统一通过后端带 HMAC 签名与 `ETag` 的私有流读取图片。
+- **100% 无状态推理引擎**：`backend/inference` 不连业务库、不挂媒体卷、不持有任何 OSS 密钥，纯通过内网 HTTP 接收图像字节并利用 `asyncio.to_thread` 真并发推理，可独立部署到任意 GPU 节点。
+- **混合检索与索引优化**：内置多语言 **SigLIP 2 Base（768 维）** 与 **CLIP ViT-B/32（512 维）**，支持关键词/标签 + 语义向量 **RRF 双路融合**、`pgvector` 多模型部分表达式 **HNSW 索引**、Caffeine 查询向量缓存、推理离线自动降级、以图搜图与站内找相似。
+- **人性化免重启模型管理**：卡片化展示下载字节进度、支持国内镜像源（`hf-mirror.com`）、免重启热加载并自动释放旧显存、一键后台补全历史图片向量索引。
+- **极简全屏前端体验**：顶部万能搜索栏 + 筛选弹窗 + 全窗口拖拽/`Ctrl+V` 粘贴上传 + 右下角可折叠进度浮窗。
 
 ## 快速启动
 
-需要 Docker Compose v2；模型推理需要 NVIDIA Driver、NVIDIA Container Toolkit 和可用 GPU。
-
 ```bash
-cp .env.example .env
-docker compose up -d --build --wait
-docker compose ps
+docker compose up -d --build
 ```
 
-访问 `http://localhost`，首次进入时设置密码。首次启动会执行数据库迁移并加载模型，耗时取决于网络和 GPU。
-
-MinIO bucket 默认允许匿名读取图片对象；对外部署前请阅读[部署说明](docs/deployment.md)中的访问边界提示。
+访问 `http://localhost:8080`，首次进入按引导设置访问密码（可留空免密），随后在右上角「设置」中下载并启用 **SigLIP 2 Base (多语言)** 即可体验完整功能。
 
 ## 项目结构
 
 ```text
-bakabooru/
-├── backend/               # Spring Boot API、业务模块、异步任务和 Flyway migration
-├── model-manager/         # FastAPI 推理和模型生命周期服务
-├── frontend/              # Vue 3、TypeScript、Vite 前端
-├── docs/                  # 架构、接口、项目结构和部署文档
-├── data/                  # Compose 持久化数据目录
-└── docker-compose.yml     # 服务编排
+.
+├── frontend/               # Vue 3 + TypeScript + Naive UI + Tailwind CSS
+├── backend/
+│   ├── core/               # Spring Boot 3.5 核心业务服务（存储抽象、检索、调度、鉴权）
+│   └── inference/          # FastAPI + ONNX Runtime 无状态推理与模型管理服务
+├── docs/                   # 架构、数据模型、API、目录结构与部署文档
+├── Dockerfile              # 统一多阶段构建：frontend + backend/core -> app 镜像
+├── docker-compose.yml      # 编排：postgres、minio（纯内网私有）、app、inference
+└── data/                   # 运行时持久化目录（postgres / minio / model_cache）
 ```
-
-Backend 模块和边界见[项目结构](docs/project-structure.md)。
-
-配置由 PostgreSQL 持久化、Redis 缓存，Redis 只由 Backend 使用。model-manager 通过 Backend 内部 HTTP 配置接口读取运行时配置。
 
 ## 文档
 
 | 文档 | 内容 |
 | --- | --- |
-| [架构设计](docs/architecture.md) | 服务边界、模块职责、请求流和异步处理 |
-| [功能与 API](docs/features-api.md) | 前端功能、Backend API 和 Model Manager API |
-| [数据模型](docs/data-model.md) | PostgreSQL 表、关系、状态和任务生命周期 |
-| [项目结构](docs/project-structure.md) | 目录、模块边界和本地验证入口 |
-| [部署与配置](docs/deployment.md) | Compose、环境变量、持久化、升级和备份 |
+| [架构设计](docs/architecture.md) | 服务边界、ObjectStorage SPI、无状态推理与混合检索流程 |
+| [数据模型](docs/data-model.md) | PostgreSQL 16 + pgvector + pg_trgm 表结构与部分表达式 HNSW 索引 |
+| [功能与 API](docs/features-api.md) | Core REST API 与 Inference 内部 API |
+| [项目结构](docs/project-structure.md) | 目录边界与本地验证命令 |
+| [部署与配置](docs/deployment.md) | Docker Compose、S3/Local 存储切换与备份 |

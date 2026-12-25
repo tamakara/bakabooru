@@ -1,0 +1,53 @@
+package com.tamakara.bakabooru.module.analysis.repository;
+
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJob;
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus;
+import org.springframework.data.jpa.repository.JpaRepository;
+import org.springframework.data.jpa.repository.Modifying;
+import org.springframework.data.jpa.repository.Query;
+import org.springframework.data.repository.query.Param;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.Optional;
+
+public interface AnalysisJobRepository extends JpaRepository<AnalysisJob, Long> {
+
+    long countByStatus(AnalysisJobStatus status);
+
+    List<AnalysisJob> findTop20ByStatusOrderByUpdatedAtDesc(AnalysisJobStatus status);
+
+    List<AnalysisJob> findByStatus(AnalysisJobStatus status);
+
+    Optional<AnalysisJob> findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
+            Long imageId, String capability, String modelId, List<AnalysisJobStatus> statuses
+    );
+
+    boolean existsByImageIdAndStatusIn(Long imageId, List<AnalysisJobStatus> statuses);
+
+    Optional<AnalysisJob> findFirstByImageIdOrderByUpdatedAtDesc(Long imageId);
+
+    @Query(value = """
+            SELECT *
+            FROM analysis_jobs
+            WHERE (status = 'PENDING' AND next_retry_at <= :now)
+               OR (status = 'RUNNING' AND locked_until < :now)
+            ORDER BY next_retry_at ASC, created_at ASC
+            LIMIT 1
+            FOR UPDATE SKIP LOCKED
+            """, nativeQuery = true)
+    Optional<AnalysisJob> findNextClaimable(@Param("now") Instant now);
+
+    @Modifying
+    @Query("""
+            UPDATE AnalysisJob j
+            SET j.lockedUntil = :lockedUntil, j.updatedAt = :now
+            WHERE j.status = :status AND j.lockedBy = :workerId
+            """)
+    int extendWorkerLocks(
+            @Param("workerId") String workerId,
+            @Param("status") AnalysisJobStatus status,
+            @Param("lockedUntil") Instant lockedUntil,
+            @Param("now") Instant now
+    );
+}

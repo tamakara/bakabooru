@@ -2,69 +2,44 @@
 
 ## 环境要求
 
-- Docker Engine 或 Docker Desktop，支持 Docker Compose v2。
-- NVIDIA Driver、NVIDIA Container Toolkit 和可用 GPU。
-- 可访问容器镜像仓库和模型仓库的网络。
+- Docker Engine 或 Docker Desktop（支持 Docker Compose v2）。
+- 若使用 GPU 推理：宿主机需安装 NVIDIA Driver 与 NVIDIA Container Toolkit；若无 GPU，可移除 `docker-compose.yml` 中的 `gpus: all` 并设置 `INFERENCE_DEVICE=cpu`。
 
-## 服务
-
-| 服务 | 作用 | 数据/端口 |
-| --- | --- | --- |
-| `frontend` | Vue 页面和 `/api`、`/oss` 代理 | `80` |
-| `backend` | Spring Boot API、数据库迁移和后台任务 | 内部 `8080` |
-| `model-manager` | FastAPI 推理和模型生命周期 | 内部 `8000`、`data/model_cache` |
-| `postgres` | PostgreSQL 16 + pgvector | `data/postgres`、内部 `5432` |
-| `redis` | Backend 内部配置缓存 | `data/redis`、内部 `6379`；仅 Backend 配置连接 |
-| `minio` | 图片对象存储 | `data/minio`、`9000/9001` |
-
-## 启动和升级
+## 一键启动（零配置）
 
 ```bash
-cp .env.example .env
-# 修改 .env 中的凭据
-docker compose up -d --build --wait
+docker compose up -d --build
 docker compose ps
 ```
 
-浏览器访问 `http://localhost`。首次启动会执行 Flyway migration 并加载模型。升级使用同一条 `docker compose up -d --build --wait` 命令，数据库迁移会在 Backend 启动时自动执行。
+访问 `http://localhost:8080`：
+1. 首次进入设置访问密码（也可留空免密）。
+2. 进入右上角「设置」：
+   - 国内网络可先在「基础偏好」一键点击 **国内镜像 (`hf-mirror.com`)** 并保存；
+   - 在「模型管理」卡片点击下载 **SigLIP 2 Base (多语言)**，完成后点「启用」即可免重启热加载；
+   - 按需启用 **Camie Tagger V2** 自动标签模型。
 
-## 环境变量
+## 对象存储切换（`STORAGE_TYPE`）
 
-| 变量 | 用途 | 示例默认值 |
-| --- | --- | --- |
-| `POSTGRES_USER` / `POSTGRES_PASSWORD` / `POSTGRES_DB` | PostgreSQL 凭据和数据库名 | `bakabooru_user` / `bakabooru_password` / `bakabooru` |
-| `MINIO_ROOT_USER` / `MINIO_ROOT_PASSWORD` | MinIO 和 Backend 访问凭据 | `bakabooru_user` / `bakabooru_password` |
-| `MINIO_BUCKET_NAME` | 图片 bucket | `images` |
-| `DATA_DIR` | 持久化数据根目录 | `./data` |
-| `REDIS_PASSWORD` | Redis 密码，由 Backend 和 Redis 容器使用 | `bakabooru_password` |
+系统通过 `ObjectStorage` SPI 解耦底层存储，无需修改业务代码或推理服务：
 
-Backend 的服务地址、Worker 调度参数和缩略图规格位于 `backend/src/main/resources/application.yml`；Model Manager 的 Backend 地址、CUDA 和模型缓存目录位于 `model-manager/app/core/settings.py`。标签阈值、分析重试参数和上传任务保留天数通过系统设置接口修改；每个模型的推理并发在模型管理中修改。PostgreSQL 持久化，Redis 仅由 Backend 缓存。CLIP 模型必须在同一 Hugging Face snapshot 中包含 ONNX 权重、processor 和 tokenizer 文件。
+- **默认（`STORAGE_TYPE=s3`）**：连接 Compose 内网私有 `minio:9000`（不暴露宿主机端口、不开公开桶）；如需接入云端阿里云 OSS / Cloudflare R2 / AWS S3，只需在 `.env` 修改 `S3_ENDPOINT`、`S3_ACCESS_KEY`、`S3_SECRET_KEY`、`S3_BUCKET`、`S3_REGION`。
+- **纯本地磁盘（`STORAGE_TYPE=local`）**：直接写入 `./data/media` 分片目录，可停用 `minio` 容器进一步精简资源占用。
 
-Backend 启动时会确保 MinIO bucket 存在并设置为匿名可读，以便浏览器加载图片。MinIO 控制台和 S3 API 端口会映射到宿主机；对外部署时应在防火墙或反向代理层限制这些管理入口。改为私有 bucket 需要同时实现鉴权图片代理或签名 URL。
-
-## 持久化和备份
+## 持久化数据目录
 
 ```text
 data/
-├── postgres/       # PostgreSQL 数据
-├── minio/          # 原图、缩略图和暂存文件
-├── redis/           # Backend 配置缓存，可丢失并自动从 PostgreSQL 回填
-└── model_cache/    # 模型工件，可重新下载
+├── postgres/      # PostgreSQL 数据与 HNSW 向量索引
+├── minio/         # 私有 S3 对象存储数据（STORAGE_TYPE=s3）
+├── media/         # 本地对象存储数据（STORAGE_TYPE=local 时使用）
+└── model_cache/   # 已下载的 ONNX 模型权重（可随时重新下载）
 ```
 
-数据库和 MinIO 对象应在同一维护窗口备份：
+## 备份与恢复
+
+只需在同一维护窗口备份对象存储目录（`data/minio` 或 `data/media`）与 PostgreSQL 逻辑转储：
 
 ```bash
-docker compose exec -T postgres sh -c 'pg_dump -U "$POSTGRES_USER" "$POSTGRES_DB"' > bakabooru.sql
+docker compose exec -T postgres pg_dump -U bakabooru bakabooru > backup.sql
 ```
-
-模型缓存不是业务数据，可以在恢复后重新下载。不要对仍需保留数据的部署运行 `docker compose down -v`。
-
-## 健康检查和故障定位
-
-```bash
-docker compose ps
-docker compose logs --tail 200 backend model-manager
-```
-
-Backend 健康端点为 `/actuator/health`；Model Manager 在模型未加载完成前 `/health` 返回 503。分析任务由数据库租约驱动，模型服务恢复后会自动重试；图片详情可以手动重新排队失败分析。

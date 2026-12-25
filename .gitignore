@@ -7,6 +7,7 @@
 
 # Local environment files
 .env
+.env.bak
 .env.local
 .env.*.local
 
@@ -18,6 +19,7 @@ Desktop.ini
 # Docker Compose runtime data
 /data/
 .uv-cache/
+/_data/
 
 # Node.js
 .pnpm-store/

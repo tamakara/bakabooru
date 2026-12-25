@@ -1,0 +1,204 @@
+package com.tamakara.bakabooru.module.analysis.service;
+
+import com.tamakara.bakabooru.module.analysis.dto.AnalysisQueueSummaryDto;
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJob;
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus;
+import com.tamakara.bakabooru.module.analysis.repository.AnalysisJobRepository;
+import com.tamakara.bakabooru.module.image.entity.Image;
+import com.tamakara.bakabooru.module.image.entity.ImageEmbedding;
+import com.tamakara.bakabooru.module.image.repository.ImageRepository;
+import com.tamakara.bakabooru.module.setting.service.SettingService;
+import lombok.RequiredArgsConstructor;
+import org.springframework.stereotype.Service;
+import org.springframework.transaction.annotation.Transactional;
+import org.springframework.util.StringUtils;
+
+import java.time.Instant;
+import java.util.List;
+import java.util.NoSuchElementException;
+
+@Service
+@RequiredArgsConstructor
+public class AnalysisJobService {
+
+    private static final List<AnalysisJobStatus> ACTIVE_STATUSES =
+            List.of(AnalysisJobStatus.PENDING, AnalysisJobStatus.RUNNING);
+
+    private final AnalysisJobRepository jobRepository;
+    private final ImageRepository imageRepository;
+    private final SettingService settingService;
+
+    @Transactional
+    public void enqueueActiveModels(Image image) {
+        String taggerId = settingService.getActiveTaggerId();
+        if (StringUtils.hasText(taggerId)) {
+            enqueueCapability(image, "TAGS", taggerId);
+        }
+        String embeddingId = settingService.getActiveEmbeddingId();
+        if (StringUtils.hasText(embeddingId)) {
+            enqueueCapability(image, "VECTORS", embeddingId);
+        }
+    }
+
+    @Transactional
+    public void enqueueTags(Long imageId) {
+        String taggerId = settingService.getActiveTaggerId();
+        if (!StringUtils.hasText(taggerId)) {
+            throw new IllegalStateException("请先在设置页启用一个标签模型");
+        }
+        Image image = imageRepository.findById(imageId)
+                .orElseThrow(() -> new NoSuchElementException("图片不存在: " + imageId));
+        enqueueCapability(image, "TAGS", taggerId);
+    }
+
+    @Transactional
+    public void enqueueVectors(Long imageId) {
+        String embeddingId = settingService.getActiveEmbeddingId();
+        if (!StringUtils.hasText(embeddingId)) {
+            throw new IllegalStateException("请先在设置页启用一个语义检索模型");
+        }
+        Image image = imageRepository.findById(imageId)
+                .orElseThrow(() -> new NoSuchElementException("图片不存在: " + imageId));
+        enqueueCapability(image, "VECTORS", embeddingId);
+    }
+
+    @Transactional
+    public int enqueueBatchTags(List<Long> imageIds) {
+        String taggerId = settingService.getActiveTaggerId();
+        if (!StringUtils.hasText(taggerId)) {
+            throw new IllegalStateException("请先在设置页启用一个标签模型");
+        }
+        int count = 0;
+        for (Image image : imageRepository.findAllById(imageIds)) {
+            enqueueCapability(image, "TAGS", taggerId);
+            count++;
+        }
+        return count;
+    }
+
+    @Transactional
+    public int enqueueBatchVectors(List<Long> imageIds) {
+        String embeddingId = settingService.getActiveEmbeddingId();
+        if (!StringUtils.hasText(embeddingId)) {
+            throw new IllegalStateException("请先在设置页启用一个语义检索模型");
+        }
+        int count = 0;
+        for (Image image : imageRepository.findAllById(imageIds)) {
+            enqueueCapability(image, "VECTORS", embeddingId);
+            count++;
+        }
+        return count;
+    }
+
+    /** Enqueues vector generation for all images missing an embedding for the given (or active) model. */
+    @Transactional
+    public int backfillMissingVectors(String requestedModelId) {
+        String modelId = StringUtils.hasText(requestedModelId)
+                ? requestedModelId.trim()
+                : settingService.getActiveEmbeddingId();
+        if (!StringUtils.hasText(modelId)) {
+            throw new IllegalStateException("请先启用一个语义检索模型");
+        }
+        List<Image> missing = imageRepository.findMissingEmbeddingForModel(modelId);
+        for (Image image : missing) {
+            enqueueCapability(image, "VECTORS", modelId);
+        }
+        return missing.size();
+    }
+
+    @Transactional
+    public int retryAllFailed() {
+        List<AnalysisJob> failed = jobRepository.findByStatus(AnalysisJobStatus.FAILED);
+        Instant now = Instant.now();
+        int retried = 0;
+        for (AnalysisJob job : failed) {
+            if (jobRepository.findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
+                    job.getImage().getId(), job.getCapability(), job.getModelId(), ACTIVE_STATUSES).isPresent()) {
+                continue;
+            }
+            job.setStatus(AnalysisJobStatus.PENDING);
+            job.setAttempts(0);
+            job.setNextRetryAt(now);
+            job.setLockedBy(null);
+            job.setLockedUntil(null);
+            job.setErrorMessage(null);
+            job.setCompletedAt(null);
+            job.setUpdatedAt(now);
+            jobRepository.save(job);
+            Image image = job.getImage();
+            image.setStatus("ANALYZING");
+            image.setAnalysisError(null);
+            imageRepository.save(image);
+            retried++;
+        }
+        return retried;
+    }
+
+    @Transactional
+    public int clearFailed() {
+        List<AnalysisJob> failed = jobRepository.findByStatus(AnalysisJobStatus.FAILED);
+        int count = failed.size();
+        jobRepository.deleteAll(failed);
+        return count;
+    }
+
+    @Transactional(readOnly = true)
+    public AnalysisQueueSummaryDto getSummary() {
+        long pending = jobRepository.countByStatus(AnalysisJobStatus.PENDING);
+        long running = jobRepository.countByStatus(AnalysisJobStatus.RUNNING);
+        long failed = jobRepository.countByStatus(AnalysisJobStatus.FAILED);
+        List<AnalysisQueueSummaryDto.FailedJobItem> items = jobRepository
+                .findTop20ByStatusOrderByUpdatedAtDesc(AnalysisJobStatus.FAILED)
+                .stream()
+                .map(j -> new AnalysisQueueSummaryDto.FailedJobItem(
+                        j.getId(),
+                        j.getImage().getId(),
+                        j.getImage().getTitle(),
+                        j.getCapability(),
+                        j.getModelId(),
+                        j.getErrorMessage(),
+                        j.getUpdatedAt()
+                ))
+                .toList();
+        return new AnalysisQueueSummaryDto(pending, running, failed, items);
+    }
+
+    private void enqueueCapability(Image image, String capability, String modelId) {
+        if ("VECTORS".equals(capability)) {
+            image.getEmbeddings().stream()
+                    .filter(e -> modelId.equals(e.getModelId()))
+                    .findFirst()
+                    .ifPresentOrElse(existing -> {
+                        existing.setStatus("PENDING");
+                        existing.setErrorMessage(null);
+                    }, () -> {
+                        ImageEmbedding emb = new ImageEmbedding();
+                        emb.setImage(image);
+                        emb.setModelId(modelId);
+                        emb.setStatus("PENDING");
+                        image.getEmbeddings().add(emb);
+                    });
+        }
+
+        if (jobRepository.findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
+                image.getId(), capability, modelId, ACTIVE_STATUSES).isPresent()) {
+            return;
+        }
+
+        Instant now = Instant.now();
+        AnalysisJob job = new AnalysisJob();
+        job.setImage(image);
+        job.setCapability(capability);
+        job.setModelId(modelId);
+        job.setStatus(AnalysisJobStatus.PENDING);
+        job.setAttempts(0);
+        job.setNextRetryAt(now);
+        job.setCreatedAt(now);
+        job.setUpdatedAt(now);
+        jobRepository.save(job);
+
+        image.setStatus("ANALYZING");
+        image.setAnalysisError(null);
+        imageRepository.save(image);
+    }
+}

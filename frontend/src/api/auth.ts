@@ -3,29 +3,12 @@ import apiClient from './client'
 export interface AuthStatus {
   initialized: boolean
   passwordSet: boolean
-}
-
-export interface LoginResponse {
-  token: string
+  siteTitle: string
 }
 
 export const authApi = {
-  getStatus: async () => {
-    const response = await apiClient.get<AuthStatus>('/auth/status')
-    return response.data
-  },
-
-  login: async (password: string) => {
-    const response = await apiClient.post<LoginResponse>('/auth/login', { password })
-    return response.data
-  },
-
-  setup: async (password: string) => {
-    await apiClient.post('/auth/setup', { password })
-  },
-
-  updatePassword: async (password: string) => {
-    await apiClient.post('/auth/password', { password })
-  }
+  status: async () => (await apiClient.get<AuthStatus>('/auth/status')).data,
+  setup: async (password: string) => (await apiClient.post<{ token: string }>('/auth/setup', { password })).data,
+  login: async (password: string) => (await apiClient.post<{ token: string }>('/auth/login', { password })).data,
+  updatePassword: async (password: string) => (await apiClient.post('/auth/password', { password })).data,
 }
-

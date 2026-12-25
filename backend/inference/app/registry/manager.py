@@ -1,0 +1,183 @@
+from __future__ import annotations
+
+import gc
+import logging
+import threading
+from pathlib import Path
+from typing import Any
+
+from app.adapters.base import BaseEmbeddingAdapter, BaseModelAdapter, BaseTaggerAdapter, ModelSpec
+from app.adapters.camie_tagger import CamieTaggerV2Adapter
+from app.adapters.dual_encoder import DualEncoderOnnxAdapter
+from app.core.device import resolve_ort_providers
+from app.core.settings import settings
+from app.registry.catalog import MODEL_CATALOG
+from app.registry.downloader import ModelDownloader
+
+logger = logging.getLogger(__name__)
+
+
+class ModelRegistry:
+    """Thread-safe hot-loading model registry (one active model loaded per type to save VRAM)."""
+
+    def __init__(self, cache_dir: Path | None = None):
+        self._cache_dir = cache_dir or settings.MODEL_CACHE_DIR
+        self._downloader = ModelDownloader(self._cache_dir)
+        self._lock = threading.RLock()
+        self._loaded: dict[str, BaseModelAdapter] = {}
+        self._device: str = "cpu"
+        self._providers: list[str] = ["CPUExecutionProvider"]
+        self._ready: bool = False
+        self._init_error: str | None = None
+
+    @property
+    def device(self) -> str:
+        return self._device
+
+    @property
+    def ready(self) -> bool:
+        return self._ready
+
+    @property
+    def init_error(self) -> str | None:
+        return self._init_error
+
+    def startup(self) -> None:
+        with self._lock:
+            self._cache_dir.mkdir(parents=True, exist_ok=True)
+            try:
+                self._device, self._providers = resolve_ort_providers(settings.DEVICE)
+                self._ready = True
+                self._init_error = None
+                logger.info("ModelRegistry initialized (device=%s, providers=%s)", self._device, self._providers)
+            except Exception as exc:
+                self._init_error = str(exc)
+                self._ready = False
+                logger.error("Failed to initialize ONNX Runtime providers: %s", exc)
+                return
+
+            preload_ids = [m.strip() for m in settings.PRELOAD_MODELS.split(",") if m.strip()]
+            for model_id in preload_ids:
+                if model_id in MODEL_CATALOG and self._downloader.is_downloaded(MODEL_CATALOG[model_id]):
+                    try:
+                        self.load(model_id)
+                    except Exception:
+                        logger.warning("Preload failed for model %s", model_id, exc_info=True)
+
+    def shutdown(self) -> None:
+        with self._lock:
+            for adapter in list(self._loaded.values()):
+                adapter.close()
+            self._loaded.clear()
+            gc.collect()
+
+    def get_spec(self, model_id: str) -> ModelSpec:
+        spec = MODEL_CATALOG.get(model_id)
+        if spec is None:
+            raise KeyError(f"Unknown model: {model_id}")
+        return spec
+
+    def list_models(self) -> list[dict[str, Any]]:
+        items: list[dict[str, Any]] = []
+        with self._lock:
+            loaded_ids = set(self._loaded.keys())
+        for spec in MODEL_CATALOG.values():
+            prog = self._downloader.get_progress(spec)
+            items.append(
+                {
+                    "id": spec.id,
+                    "name": spec.name,
+                    "type": spec.type,
+                    "dimension": spec.dimension,
+                    "description": spec.description,
+                    "languages": spec.languages,
+                    "vramHint": spec.vram_hint,
+                    "huggingFaceUrl": spec.huggingface_url,
+                    "state": prog.state,
+                    "loaded": spec.id in loaded_ids,
+                    "downloadProgress": prog.percent,
+                    "downloadedBytes": prog.downloaded_bytes,
+                    "totalBytes": prog.total_bytes,
+                    "currentFile": prog.current_file,
+                    "errorMessage": prog.error,
+                }
+            )
+        return items
+
+    def get_model_info(self, model_id: str) -> dict[str, Any]:
+        self.get_spec(model_id)
+        return next(item for item in self.list_models() if item["id"] == model_id)
+
+    def start_download(self, model_id: str, hf_endpoint: str | None = None, auto_load: bool = False) -> dict[str, Any]:
+        spec = self.get_spec(model_id)
+        callback = (lambda mid: self.load(mid)) if auto_load else None
+        self._downloader.start_download(spec, hf_endpoint=hf_endpoint, on_complete=callback)
+        return self.get_model_info(model_id)
+
+    def load(self, model_id: str) -> dict[str, Any]:
+        spec = self.get_spec(model_id)
+        with self._lock:
+            if model_id in self._loaded:
+                return self.get_model_info(model_id)
+            if not self._downloader.is_downloaded(spec):
+                raise RuntimeError(f"Model {model_id} is not downloaded yet")
+
+            # Unload any other loaded model of the same type to protect 8GB GPU VRAM.
+            for other_id, other_adapter in list(self._loaded.items()):
+                if other_adapter.spec.type == spec.type and other_id != model_id:
+                    logger.info("Unloading previous %s model %s to free memory", spec.type, other_id)
+                    other_adapter.close()
+                    del self._loaded[other_id]
+            gc.collect()
+
+            adapter = self._instantiate_adapter(spec)
+            self._loaded[model_id] = adapter
+        return self.get_model_info(model_id)
+
+    def unload(self, model_id: str) -> dict[str, Any]:
+        self.get_spec(model_id)
+        with self._lock:
+            adapter = self._loaded.pop(model_id, None)
+            if adapter is not None:
+                adapter.close()
+                gc.collect()
+        return self.get_model_info(model_id)
+
+    def delete_model(self, model_id: str) -> dict[str, Any]:
+        self.get_spec(model_id)
+        self.unload(model_id)
+        self._downloader.delete_artifacts(model_id)
+        return self.get_model_info(model_id)
+
+    def get_embedding_adapter(self, model_id: str) -> BaseEmbeddingAdapter:
+        spec = self.get_spec(model_id)
+        if spec.type != "EMBEDDING":
+            raise ValueError(f"Model {model_id} is not an EMBEDDING model")
+        with self._lock:
+            adapter = self._loaded.get(model_id)
+            if adapter is None:
+                self.load(model_id)
+                adapter = self._loaded[model_id]
+            return adapter  # type: ignore[return-value]
+
+    def get_tagger_adapter(self, model_id: str) -> BaseTaggerAdapter:
+        spec = self.get_spec(model_id)
+        if spec.type != "TAGGER":
+            raise ValueError(f"Model {model_id} is not a TAGGER model")
+        with self._lock:
+            adapter = self._loaded.get(model_id)
+            if adapter is None:
+                self.load(model_id)
+                adapter = self._loaded[model_id]
+            return adapter  # type: ignore[return-value]
+
+    def _instantiate_adapter(self, spec: ModelSpec) -> BaseModelAdapter:
+        model_dir = self._downloader.model_dir(spec.id)
+        if spec.adapter == "dual_encoder":
+            return DualEncoderOnnxAdapter(spec, model_dir, self._providers)
+        if spec.adapter == "camie_tagger":
+            return CamieTaggerV2Adapter(spec, model_dir, self._providers)
+        raise ValueError(f"Unsupported adapter: {spec.adapter}")
+
+
+registry = ModelRegistry()

@@ -1,11 +1,8 @@
 import axios from 'axios'
-import router from '../router'
 
 const apiClient = axios.create({
   baseURL: '/api',
-  headers: {
-    'Content-Type': 'application/json'
-  }
+  timeout: 120000,
 })
 
 apiClient.interceptors.request.use((config) => {
@@ -20,11 +17,20 @@ apiClient.interceptors.response.use(
   (response) => response,
   (error) => {
     if (error.response?.status === 401) {
-      router.push('login')
+      localStorage.removeItem('token')
+      window.dispatchEvent(new CustomEvent('auth:unauthorized'))
     }
     return Promise.reject(error)
   }
 )
 
-export default apiClient
+export function extractErrorMessage(err: unknown, fallback = '操作失败'): string {
+  if (axios.isAxiosError(err)) {
+    const data = err.response?.data as { message?: string; detail?: string } | undefined
+    return data?.message || data?.detail || err.message || fallback
+  }
+  if (err instanceof Error) return err.message
+  return fallback
+}
 
+export default apiClient

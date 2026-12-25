@@ -1,182 +1,78 @@
 <script setup lang="ts">
-import { ref, onMounted } from 'vue'
+import { computed, onMounted, ref } from 'vue'
 import { useRouter } from 'vue-router'
+import { NButton, NCard, NForm, NFormItem, NInput, useMessage } from 'naive-ui'
 import { authApi } from '../api/auth'
-import {
-  NInput,
-  NButton,
-  NCard,
-  NSpin,
-  NAlert,
-  NFormItem,
-  NIcon
-} from 'naive-ui'
-import { LockClosedOutline, CheckmarkCircleOutline, LogInOutline, SettingsOutline, ArrowForwardOutline } from '@vicons/ionicons5'
+import { extractErrorMessage } from '../api/client'
+import { useAppConfigStore } from '../stores/appConfig'
 
 const router = useRouter()
-const mode = ref<'login' | 'setup' | 'loading'>('loading')
+const message = useMessage()
+const appConfig = useAppConfigStore()
+
 const password = ref('')
 const confirmPassword = ref('')
-const error = ref('')
 const loading = ref(false)
 
-const checkStatus = async () => {
+const isSetup = computed(() => !appConfig.initialized)
+
+onMounted(async () => {
+  await appConfig.refreshStatus()
+})
+
+async function handleSubmit() {
+  if (isSetup.value && password.value !== confirmPassword.value) {
+    message.error('两次输入的密码不一致')
+    return
+  }
+  loading.value = true
   try {
-    const status = await authApi.getStatus()
-    if (!status.initialized) {
-      mode.value = 'setup'
-    } else {
-      mode.value = 'login'
+    const res = isSetup.value
+      ? await authApi.setup(password.value)
+      : await authApi.login(password.value)
+    if (res.token) {
+      localStorage.setItem('token', res.token)
     }
-  } catch (e) {
-    console.error(e)
-    error.value = '无法连接到服务器'
+    await appConfig.refreshStatus()
+    message.success(isSetup.value ? '初始化完成' : '登录成功')
+    router.replace('/gallery')
+  } catch (err) {
+    message.error(extractErrorMessage(err, isSetup.value ? '初始化失败' : '密码错误'))
+  } finally {
+    loading.value = false
   }
 }
-
-const handleLogin = async () => {
-    loading.value = true;
-    try {
-        const res = await authApi.login(password.value)
-        localStorage.setItem('token', res.token)
-        router.push('/')
-    } catch (e: any) {
-        error.value = '登录失败'
-    } finally {
-        loading.value = false;
-    }
-}
-
-const handleSetup = async (skip: boolean = false) => {
-    const pwd = skip ? '' : password.value;
-
-    if (!skip && pwd !== confirmPassword.value) {
-        error.value = '两次输入的密码不一致'
-        return
-    }
-
-    loading.value = true;
-    try {
-        await authApi.setup(pwd)
-        // Login immediately with the set password
-        const res = await authApi.login(pwd)
-        localStorage.setItem('token', res.token)
-        router.push('/')
-    } catch (e: any) {
-        error.value = '设置失败'
-    } finally {
-        loading.value = false;
-    }
-}
-
-
-onMounted(() => {
-    checkStatus()
-})
 </script>
 
 <template>
-  <div class="h-screen w-full flex items-center justify-center bg-gray-50 dark:bg-gray-950 p-4">
-    <n-card
-        class="w-full max-w-md shadow-lg"
-        size="large"
-        bordered
-    >
-      <template #header>
-        <div class="text-center">
-            <h1 class="text-2xl font-bold">
-              {{ mode === 'setup' ? '初始化设置' : '欢迎回来' }}
-            </h1>
-        </div>
-      </template>
-
-      <div v-if="mode === 'loading'" class="flex flex-col items-center justify-center py-8">
-        <n-spin size="large" />
-        <p class="mt-4 text-gray-500">加载中...</p>
-      </div>
-
-      <div v-else>
-         <n-alert v-if="error" type="error" class="mb-6" closable :on-close="() => error = ''">
-            {{ error }}
-        </n-alert>
-
-        <form @submit.prevent="mode === 'setup' ? handleSetup() : handleLogin()">
-            <n-form-item :label="mode === 'setup' ? '设置密码' : '密码'" path="password">
-                <n-input
-                    v-model:value="password"
-                    type="password"
-                    placeholder="请输入密码"
-                    show-password-on="click"
-                    :disabled="loading"
-                    autofocus
-                >
-                    <template #prefix>
-                        <n-icon :component="LockClosedOutline" />
-                    </template>
-                </n-input>
-            </n-form-item>
-
-            <n-form-item v-if="mode === 'setup'" label="确认密码" path="confirmPassword">
-                <n-input
-                    v-model:value="confirmPassword"
-                    type="password"
-                    placeholder="请再次输入密码"
-                    show-password-on="click"
-                    :disabled="loading"
-                >
-                     <template #prefix>
-                        <n-icon :component="CheckmarkCircleOutline" />
-                    </template>
-                </n-input>
-            </n-form-item>
-
-            <div class="mt-4 grid grid-cols-2 gap-4" v-if="mode === 'setup'">
-                <n-button
-                    type="primary"
-                    :loading="loading"
-                    :disabled="loading"
-                    attr-type="submit"
-                    block
-                >
-                    <template #icon>
-                        <n-icon :component="SettingsOutline" />
-                    </template>
-                    完成设置
-                </n-button>
-                <n-button
-                    :loading="loading"
-                    :disabled="loading"
-                    @click="handleSetup(true)"
-                    attr-type="button"
-                    block
-                >
-                    <template #icon>
-                        <n-icon :component="ArrowForwardOutline" />
-                    </template>
-                    跳过
-                </n-button>
-            </div>
-
-            <div class="mt-4" v-else>
-                <n-button
-                    attr-type="submit"
-                    type="primary"
-                    block
-                    :loading="loading"
-                    :disabled="loading"
-                >
-                    <template #icon>
-                        <n-icon :component="LogInOutline" />
-                    </template>
-                    立即登录
-                </n-button>
-            </div>
-        </form>
-      </div>
+  <div class="flex h-full w-full items-center justify-center p-4">
+    <n-card class="w-full max-w-sm shadow-lg" :title="isSetup ? `初始化 · ${appConfig.siteTitle}` : appConfig.siteTitle">
+      <p class="mb-4 text-xs text-slate-500">
+        {{ isSetup ? '首次启动请设置访问密码（留空则允许免密局域网直接访问）。' : '请输入访问密码以进入图库。' }}
+      </p>
+      <n-form label-placement="top" size="medium">
+        <n-form-item :label="isSetup ? '访问密码（可选）' : '访问密码'">
+          <n-input
+            v-model:value="password"
+            type="password"
+            show-password-on="click"
+            placeholder="请输入密码"
+            @keydown.enter="handleSubmit"
+          />
+        </n-form-item>
+        <n-form-item v-if="isSetup" label="确认密码">
+          <n-input
+            v-model:value="confirmPassword"
+            type="password"
+            show-password-on="click"
+            placeholder="请再次输入密码"
+            @keydown.enter="handleSubmit"
+          />
+        </n-form-item>
+        <n-button type="primary" block :loading="loading" @click="handleSubmit">
+          {{ isSetup ? '完成初始化并进入' : '登录' }}
+        </n-button>
+      </n-form>
     </n-card>
   </div>
 </template>
-
-<style scoped>
-</style>
-

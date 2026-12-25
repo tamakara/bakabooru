@@ -1,63 +1,24 @@
 import { defineStore } from 'pinia'
-import { ref, computed, watch } from 'vue'
-import { useOsTheme, darkTheme } from 'naive-ui'
-import type { GlobalTheme, GlobalThemeOverrides } from 'naive-ui'
+import { computed, ref, watch } from 'vue'
+import { darkTheme } from 'naive-ui'
 
 export const useThemeStore = defineStore('theme', () => {
-  const osTheme = useOsTheme()
-  const savedTheme = localStorage.getItem('theme') as 'dark' | 'light' | null
+  const isDark = ref(localStorage.getItem('theme') === 'dark')
 
-  const isDark = ref(savedTheme
-    ? savedTheme === 'dark'
-    : osTheme.value === 'dark'
+  watch(
+    isDark,
+    (dark) => {
+      localStorage.setItem('theme', dark ? 'dark' : 'light')
+      document.documentElement.classList.toggle('dark', dark)
+    },
+    { immediate: true }
   )
 
-  const theme = computed<GlobalTheme | null>(() => isDark.value ? darkTheme : null)
-
-  const themeOverrides = computed<GlobalThemeOverrides | null>(() => {
-    if (isDark.value) return null
-    return {
-      common: {
-        borderColor: '#d1d5db', // gray-300
-        dividerColor: '#e5e7eb', // gray-200
-        bodyColor: '#ffffff',
-        modalColor: '#ffffff',
-        popoverColor: '#ffffff',
-        cardColor: '#ffffff'
-      },
-      Card: {
-        borderColor: '#d1d5db' // gray-300
-      },
-      Layout: {
-        headerBorderColor: '#d1d5db',
-        siderBorderColor: '#d1d5db'
-      },
-      DataTable: {
-        borderColor: '#d1d5db'
-      },
-      List: {
-        borderColor: '#d1d5db'
-      }
-    }
-  })
-
-  watch(isDark, (val) => {
-    if (val) {
-      document.documentElement.classList.add('dark')
-    } else {
-      document.documentElement.classList.remove('dark')
-    }
-  }, { immediate: true })
+  const naiveTheme = computed(() => (isDark.value ? darkTheme : null))
 
   function toggleTheme() {
     isDark.value = !isDark.value
-    localStorage.setItem('theme', isDark.value ? 'dark' : 'light')
   }
 
-  return {
-    isDark,
-    theme,
-    themeOverrides,
-    toggleTheme
-  }
+  return { isDark, naiveTheme, toggleTheme }
 })

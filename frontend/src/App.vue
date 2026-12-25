@@ -1,48 +1,18 @@
 <script setup lang="ts">
-import { NConfigProvider, NGlobalStyle, NMessageProvider, NDialogProvider } from 'naive-ui'
-import { onMounted, onUnmounted } from 'vue'
-import MainLayout from './components/layout/MainLayout.vue'
+import { NConfigProvider, NDialogProvider, NGlobalStyle, NMessageProvider, dateZhCN, zhCN } from 'naive-ui'
 import { useThemeStore } from './stores/theme'
-import { authApi } from './api/auth'
-import { useRouter } from 'vue-router'
 
 const themeStore = useThemeStore()
-const router = useRouter()
-
-const preventDefaultContextMenu = (e: MouseEvent) => {
-  e.preventDefault()
-}
-
-const preventZoom = (e: Event) => {
-  e.preventDefault()
-}
-
-onMounted(async () => {
-  try {
-     const status = await authApi.getStatus()
-     if (!status.initialized) {
-       await router.push('/login')
-     }
-  } catch (e) {
-      console.error('Failed to check initialization status', e)
-  }
-
-  document.addEventListener('contextmenu', preventDefaultContextMenu)
-  document.addEventListener('gesturestart', preventZoom)
-})
-
-onUnmounted(() => {
-  document.removeEventListener('contextmenu', preventDefaultContextMenu)
-  document.removeEventListener('gesturestart', preventZoom)
-})
 </script>
 
 <template>
-  <n-config-provider :theme="themeStore.theme" :theme-overrides="themeStore.themeOverrides">
-    <n-global-style/>
+  <n-config-provider :theme="themeStore.naiveTheme" :locale="zhCN" :date-locale="dateZhCN">
+    <n-global-style />
     <n-message-provider>
       <n-dialog-provider>
-        <MainLayout/>
+        <div class="h-screen w-screen overflow-hidden bg-slate-50 text-slate-900 dark:bg-zinc-950 dark:text-zinc-100">
+          <router-view />
+        </div>
       </n-dialog-provider>
     </n-message-provider>
   </n-config-provider>

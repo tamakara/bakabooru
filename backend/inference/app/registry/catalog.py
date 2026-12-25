@@ -1,0 +1,91 @@
+from __future__ import annotations
+
+from app.adapters.base import ModelSpec
+
+MODEL_CATALOG: dict[str, ModelSpec] = {
+    "siglip2-base-patch16-224": ModelSpec(
+        id="siglip2-base-patch16-224",
+        name="SigLIP 2 Base (多语言)",
+        type="EMBEDDING",
+        repo_id="onnx-community/siglip2-base-patch16-224-ONNX",
+        adapter="dual_encoder",
+        description="支持中英文多语言语义搜图与以图搜图，综合检索精度高（推荐默认）",
+        languages=["中文", "English", "多语言"],
+        vram_hint="~1.5 GB",
+        dimension=768,
+        allow_patterns=[
+            "config.json",
+            "preprocessor_config.json",
+            "tokenizer.json",
+            "tokenizer_config.json",
+            "special_tokens_map.json",
+            "tokenizer.model",
+            "onnx/vision_model.onnx",
+            "onnx/vision_model.onnx_data",
+            "onnx/text_model.onnx",
+            "onnx/text_model.onnx_data",
+        ],
+        required_files=[
+            "preprocessor_config.json",
+            "onnx/vision_model.onnx",
+            "onnx/text_model.onnx",
+        ],
+        options={
+            "vision_onnx": "onnx/vision_model.onnx",
+            "text_onnx": "onnx/text_model.onnx",
+            "max_length": 64,
+            "padding": "max_length",
+            "lowercase": True,
+        },
+    ),
+    "clip-vit-base-patch32": ModelSpec(
+        id="clip-vit-base-patch32",
+        name="CLIP ViT-B/32 (轻量英文)",
+        type="EMBEDDING",
+        repo_id="Xenova/clip-vit-base-patch32",
+        adapter="dual_encoder",
+        description="经典轻量级英文图文检索模型，推理速度快、显存占用低",
+        languages=["English"],
+        vram_hint="~0.6 GB",
+        dimension=512,
+        allow_patterns=[
+            "config.json",
+            "preprocessor_config.json",
+            "tokenizer_config.json",
+            "vocab.json",
+            "merges.txt",
+            "onnx/vision_model.onnx",
+            "onnx/text_model.onnx",
+        ],
+        required_files=[
+            "preprocessor_config.json",
+            "onnx/vision_model.onnx",
+            "onnx/text_model.onnx",
+        ],
+        options={
+            "vision_onnx": "onnx/vision_model.onnx",
+            "text_onnx": "onnx/text_model.onnx",
+            "max_length": 77,
+            "padding": True,
+        },
+    ),
+    "camie-tagger-v2": ModelSpec(
+        id="camie-tagger-v2",
+        name="Camie Tagger V2",
+        type="TAGGER",
+        repo_id="Camais03/camie-tagger-v2",
+        adapter="camie_tagger",
+        description="自动识别图像主体、风格与属性并生成结构化标签",
+        languages=["Tags"],
+        vram_hint="~0.5 GB",
+        dimension=None,
+        allow_patterns=[
+            "camie-tagger-v2.onnx",
+            "camie-tagger-v2-metadata.json",
+        ],
+        required_files=[
+            "camie-tagger-v2.onnx",
+            "camie-tagger-v2-metadata.json",
+        ],
+    ),
+}
