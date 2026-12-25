@@ -103,7 +103,7 @@ public class HybridSearchRepository {
                                    FROM image_tag_relation itr
                                    JOIN tags t ON t.id = itr.tag_id
                                    WHERE itr.image_id = i.id
-                                     AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) % :queryLower)
+                                     AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) %% :queryLower)
                                ), 0.0)
                            ) AS score
                     FROM images i
@@ -111,13 +111,13 @@ public class HybridSearchRepository {
                       AND (
                           LOWER(i.title) LIKE :queryLike ESCAPE '\\'
                           OR LOWER(i.file_name) LIKE :queryLike ESCAPE '\\'
-                          OR LOWER(i.title) % :queryLower
-                          OR LOWER(i.file_name) % :queryLower
+                          OR LOWER(i.title) %% :queryLower
+                          OR LOWER(i.file_name) %% :queryLower
                           OR EXISTS (
                               SELECT 1 FROM image_tag_relation itr
                               JOIN tags t ON t.id = itr.tag_id
                               WHERE itr.image_id = i.id
-                                AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) % :queryLower)
+                                AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) %% :queryLower)
                           )
                       )
                 )
@@ -268,7 +268,7 @@ public class HybridSearchRepository {
                                    FROM image_tag_relation itr
                                    JOIN tags t ON t.id = itr.tag_id
                                    WHERE itr.image_id = i.id
-                                     AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) % :queryLower)
+                                     AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) %% :queryLower)
                                ), 0.0)
                            ) AS lex_score
                     FROM images i
@@ -276,13 +276,13 @@ public class HybridSearchRepository {
                       AND (
                           LOWER(i.title) LIKE :queryLike ESCAPE '\\'
                           OR LOWER(i.file_name) LIKE :queryLike ESCAPE '\\'
-                          OR LOWER(i.title) % :queryLower
-                          OR LOWER(i.file_name) % :queryLower
+                          OR LOWER(i.title) %% :queryLower
+                          OR LOWER(i.file_name) %% :queryLower
                           OR EXISTS (
                               SELECT 1 FROM image_tag_relation itr
                               JOIN tags t ON t.id = itr.tag_id
                               WHERE itr.image_id = i.id
-                                AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) % :queryLower)
+                                AND (LOWER(t.name) LIKE :queryLike ESCAPE '\\' OR LOWER(t.name) %% :queryLower)
                           )
                       )
                 ),

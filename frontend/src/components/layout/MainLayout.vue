@@ -25,6 +25,7 @@ import {
 import { useThemeStore } from '../../stores/theme'
 import { useAppConfigStore } from '../../stores/appConfig'
 import { useUploadStore } from '../../stores/upload'
+import { useModelActivationMonitor } from '../../composables/useModelActivationMonitor'
 import UploadProgressDock from '../upload/UploadProgressDock.vue'
 
 const route = useRoute()
@@ -33,6 +34,8 @@ const message = useMessage()
 const themeStore = useThemeStore()
 const appConfig = useAppConfigStore()
 const uploadStore = useUploadStore()
+
+useModelActivationMonitor()
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const folderInputRef = ref<HTMLInputElement | null>(null)

@@ -11,6 +11,7 @@ import com.tamakara.bakabooru.module.image.entity.Tag;
 import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.image.service.TagService;
 import com.tamakara.bakabooru.module.model.client.InferenceClient;
+import com.tamakara.bakabooru.module.model.service.ModelService;
 import com.tamakara.bakabooru.module.setting.service.SettingService;
 import com.tamakara.bakabooru.module.storage.service.MediaService;
 import jakarta.annotation.PostConstruct;
@@ -37,6 +38,7 @@ public class AnalysisJobWorker {
     private final AnalysisJobRepository jobRepository;
     private final ImageRepository imageRepository;
     private final InferenceClient inferenceClient;
+    private final ModelService modelService;
     private final TagService tagService;
     private final SettingService settingService;
     private final MediaService mediaService;
@@ -144,7 +146,10 @@ public class AnalysisJobWorker {
 
             byte[] imageBytes = mediaService.readOriginalBytes(input.hash());
             if ("TAGS".equals(input.capability())) {
-                double threshold = settingService.getTagThreshold();
+                double threshold = settingService.getModelThreshold(
+                        input.modelId(),
+                        modelService.defaultThresholdOf(input.modelId())
+                );
                 var resp = inferenceClient.analyzeTags(imageBytes, input.fileName(), input.modelId(), threshold);
                 if (resp == null || resp.tags() == null) {
                     throw new IllegalStateException("推理服务未返回有效标签结果");
@@ -163,7 +168,7 @@ public class AnalysisJobWorker {
         }
     }
 
-    private void completeTagsJob(Long jobId, Map<String, Double> predictedTags) {
+    private void completeTagsJob(Long jobId, List<InferenceClient.PredictedTag> predictedTags) {
         AnalysisJob job = jobRepository.findById(jobId).orElse(null);
         if (!owns(job)) {
             return;
@@ -181,16 +186,16 @@ public class AnalysisJobWorker {
             }
         }
 
-        for (Map.Entry<String, Double> entry : predictedTags.entrySet()) {
-            Tag tag = tagService.findByName(entry.getKey());
+        for (InferenceClient.PredictedTag predicted : predictedTags) {
+            Tag tag = tagService.findOrCreateTag(predicted.name(), predicted.category());
             if (tag == null) {
                 continue;
             }
             ImageTagRelation existingAi = existingAiByTagId.remove(tag.getId());
             if (existingAi != null) {
-                existingAi.setScore(entry.getValue());
+                existingAi.setScore(predicted.score());
             } else if (allTagIds.add(tag.getId())) {
-                image.getTagRelations().add(new ImageTagRelation(image, tag, entry.getValue(), "AI"));
+                image.getTagRelations().add(new ImageTagRelation(image, tag, predicted.score(), "AI"));
             }
         }
 

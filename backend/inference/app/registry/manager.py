@@ -7,7 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from app.adapters.base import BaseEmbeddingAdapter, BaseModelAdapter, BaseTaggerAdapter, ModelSpec
-from app.adapters.camie_tagger import CamieTaggerV2Adapter
+from app.adapters.cl_tagger_v2 import ClTaggerV2Adapter
 from app.adapters.dual_encoder import DualEncoderOnnxAdapter
 from app.core.device import resolve_ort_providers
 from app.core.settings import settings
@@ -99,6 +99,8 @@ class ModelRegistry:
                     "name": spec.name,
                     "type": spec.type,
                     "dimension": spec.dimension,
+                    "defaultThreshold": spec.default_threshold,
+                    "requiresAuth": spec.requires_auth,
                     "description": spec.description,
                     "languages": spec.languages,
                     "vramHint": spec.vram_hint,
@@ -120,10 +122,16 @@ class ModelRegistry:
         self.get_spec(model_id)
         return next(item for item in self.list_models() if item["id"] == model_id)
 
-    def start_download(self, model_id: str, hf_endpoint: str | None = None, auto_load: bool = False) -> dict[str, Any]:
+    def start_download(
+        self,
+        model_id: str,
+        hf_endpoint: str | None = None,
+        hf_token: str | None = None,
+        auto_load: bool = False,
+    ) -> dict[str, Any]:
         spec = self.get_spec(model_id)
         callback = (lambda mid: self.start_load(mid)) if auto_load else None
-        self._downloader.start_download(spec, hf_endpoint=hf_endpoint, on_complete=callback)
+        self._downloader.start_download(spec, hf_endpoint=hf_endpoint, hf_token=hf_token, on_complete=callback)
         return self.get_model_info(model_id)
 
     def start_load(self, model_id: str) -> dict[str, Any]:
@@ -166,28 +174,56 @@ class ModelRegistry:
                 self._load_states[model_id] = "LOADING"
                 self._load_errors.pop(model_id, None)
 
-                # Unload other models of the same type first to make VRAM room (e.g. 8GB GPUs)
-                for other_id, other_adapter in list(self._loaded.items()):
-                    if other_adapter.spec.type == spec.type and other_id != model_id:
-                        logger.info("Unloading previous %s model %s to free VRAM", spec.type, other_id)
-                        other_adapter.close()
-                        del self._loaded[other_id]
-                        self._load_states[other_id] = "UNLOADED"
-                gc.collect()
-
+            # Instantiate new adapter before evicting the running model of the same type
+            # so active traffic is uninterrupted and a load failure preserves the running model.
             try:
                 adapter = self._instantiate_adapter(spec)
-            except Exception as exc:
-                with self._state_lock:
-                    self._load_states[model_id] = "FAILED"
-                    self._load_errors[model_id] = f"模型加载失败：{exc}"
-                raise
+            except Exception as first_exc:
+                if self._is_memory_error(first_exc) and self._unload_other_same_type(spec.type, model_id):
+                    logger.warning(
+                        "Retrying load for %s after freeing VRAM from previous %s model",
+                        model_id,
+                        spec.type,
+                    )
+                    try:
+                        adapter = self._instantiate_adapter(spec)
+                    except Exception as retry_exc:
+                        with self._state_lock:
+                            self._load_states[model_id] = "FAILED"
+                            self._load_errors[model_id] = f"模型加载失败：{retry_exc}"
+                        raise
+                else:
+                    with self._state_lock:
+                        self._load_states[model_id] = "FAILED"
+                        self._load_errors[model_id] = f"模型加载失败：{first_exc}"
+                    raise
 
+            # Atomic swap: activate the new adapter and release previous same-type models to keep VRAM lean.
             with self._state_lock:
                 self._loaded[model_id] = adapter
                 self._load_states[model_id] = "LOADED"
                 self._load_errors.pop(model_id, None)
+            self._unload_other_same_type(spec.type, model_id)
         return self.get_model_info(model_id)
+
+    def _unload_other_same_type(self, model_type: str, keep_model_id: str) -> bool:
+        unloaded_any = False
+        with self._state_lock:
+            for other_id, other_adapter in list(self._loaded.items()):
+                if other_adapter.spec.type == model_type and other_id != keep_model_id:
+                    logger.info("Unloading previous %s model %s to free VRAM", model_type, other_id)
+                    other_adapter.close()
+                    del self._loaded[other_id]
+                    self._load_states[other_id] = "UNLOADED"
+                    unloaded_any = True
+        if unloaded_any:
+            gc.collect()
+        return unloaded_any
+
+    @staticmethod
+    def _is_memory_error(exc: Exception) -> bool:
+        msg = str(exc).lower()
+        return any(token in msg for token in ("out of memory", "cuda", "alloc", "bfcarena", "memory"))
 
     def unload(self, model_id: str) -> dict[str, Any]:
         spec = self.get_spec(model_id)
@@ -212,6 +248,10 @@ class ModelRegistry:
         spec = self.get_spec(model_id)
         if spec.type != "EMBEDDING":
             raise ValueError(f"Model {model_id} is not an EMBEDDING model")
+        with self._state_lock:
+            adapter = self._loaded.get(model_id)
+        if adapter is not None:
+            return adapter  # type: ignore[return-value]
         with self._type_locks["EMBEDDING"]:
             with self._state_lock:
                 adapter = self._loaded.get(model_id)
@@ -225,6 +265,10 @@ class ModelRegistry:
         spec = self.get_spec(model_id)
         if spec.type != "TAGGER":
             raise ValueError(f"Model {model_id} is not a TAGGER model")
+        with self._state_lock:
+            adapter = self._loaded.get(model_id)
+        if adapter is not None:
+            return adapter  # type: ignore[return-value]
         with self._type_locks["TAGGER"]:
             with self._state_lock:
                 adapter = self._loaded.get(model_id)
@@ -238,8 +282,8 @@ class ModelRegistry:
         model_dir = self._downloader.model_dir(spec.id)
         if spec.adapter == "dual_encoder":
             return DualEncoderOnnxAdapter(spec, model_dir, self._providers)
-        if spec.adapter == "camie_tagger":
-            return CamieTaggerV2Adapter(spec, model_dir, self._providers)
+        if spec.adapter == "cl_tagger_v2":
+            return ClTaggerV2Adapter(spec, model_dir, self._providers)
         raise ValueError(f"Unsupported adapter: {spec.adapter}")
 
 

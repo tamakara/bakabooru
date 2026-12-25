@@ -1,5 +1,13 @@
 <script setup lang="ts">
-import { NConfigProvider, NDialogProvider, NGlobalStyle, NMessageProvider, dateZhCN, zhCN } from 'naive-ui'
+import {
+  NConfigProvider,
+  NDialogProvider,
+  NGlobalStyle,
+  NMessageProvider,
+  NNotificationProvider,
+  dateZhCN,
+  zhCN,
+} from 'naive-ui'
 import { onMounted, onUnmounted } from 'vue'
 import MainLayout from './components/layout/MainLayout.vue'
 import { useThemeStore } from './stores/theme'
@@ -26,9 +34,11 @@ onUnmounted(() => {
   >
     <n-global-style />
     <n-message-provider>
-      <n-dialog-provider>
-        <MainLayout />
-      </n-dialog-provider>
+      <n-notification-provider>
+        <n-dialog-provider>
+          <MainLayout />
+        </n-dialog-provider>
+      </n-notification-provider>
     </n-message-provider>
   </n-config-provider>
 </template>

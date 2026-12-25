@@ -7,16 +7,17 @@ from PIL import Image
 
 from app.core.concurrency import inference_slot
 from app.registry.manager import registry
-from app.schemas.analysis import TagAnalyzeResponse, VectorAnalyzeResponse
+from app.schemas.analysis import PredictedTagItem, TagAnalyzeResponse, VectorAnalyzeResponse
 
 router = APIRouter(prefix="/v1/images", tags=["analysis"])
 
 
-def _run_tags(image_bytes: bytes, model_id: str, threshold: float) -> dict[str, float]:
+def _run_tags(image_bytes: bytes, model_id: str, threshold: float) -> list[PredictedTagItem]:
     adapter = registry.get_tagger_adapter(model_id)
     with Image.open(BytesIO(image_bytes)) as img:
         img.load()
-        return adapter.predict_tags(img, threshold=threshold)
+        predicted = adapter.predict_tags(img, threshold=threshold)
+        return [PredictedTagItem(name=t.name, score=t.score, category=t.category) for t in predicted]
 
 
 def _run_vector(image_bytes: bytes, model_id: str) -> list[float]:
@@ -30,7 +31,7 @@ def _run_vector(image_bytes: bytes, model_id: str) -> list[float]:
 async def analyze_tags(
     file: UploadFile = File(...),
     model_id: str = Query(..., min_length=1),
-    threshold: float = Query(default=0.61, ge=0.0, le=1.0),
+    threshold: float = Query(default=0.55, ge=0.0, le=1.0),
 ) -> TagAnalyzeResponse:
     try:
         content = await file.read()

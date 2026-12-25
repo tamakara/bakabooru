@@ -6,6 +6,7 @@ import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
 
 import java.util.List;
+import java.util.Map;
 
 @RestController
 @RequestMapping("/api/models")
@@ -32,6 +33,15 @@ public class ModelController {
     @PostMapping("/{id}/disable")
     public ModelInfoDto disable(@PathVariable String id) {
         return modelService.disable(id);
+    }
+
+    @PutMapping("/{id}/threshold")
+    public ModelInfoDto updateThreshold(@PathVariable String id, @RequestBody Map<String, Double> body) {
+        Double threshold = body != null ? body.get("threshold") : null;
+        if (threshold == null) {
+            throw new IllegalArgumentException("请提供有效的 threshold 参数");
+        }
+        return modelService.updateThreshold(id, threshold);
     }
 
     @DeleteMapping("/{id}")

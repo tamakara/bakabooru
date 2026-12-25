@@ -47,11 +47,14 @@ public class InferenceClient {
         return list == null ? List.of() : list;
     }
 
-    public RemoteModelInfo downloadModel(String modelId, String hfEndpoint, boolean autoLoad) {
+    public RemoteModelInfo downloadModel(String modelId, String hfEndpoint, String hfToken, boolean autoLoad) {
         Map<String, Object> body = new HashMap<>();
         body.put("autoLoad", autoLoad);
         if (hfEndpoint != null && !hfEndpoint.isBlank()) {
             body.put("hfEndpoint", hfEndpoint);
+        }
+        if (hfToken != null && !hfToken.isBlank()) {
+            body.put("hfToken", hfToken);
         }
         return searchClient.post()
                 .uri("/v1/models/{id}/download", modelId)
@@ -64,6 +67,13 @@ public class InferenceClient {
     public RemoteModelInfo loadModel(String modelId) {
         return searchClient.post()
                 .uri("/v1/models/{id}/load?background=true", modelId)
+                .retrieve()
+                .body(RemoteModelInfo.class);
+    }
+
+    public RemoteModelInfo loadModelBlocking(String modelId) {
+        return analysisClient.post()
+                .uri("/v1/models/{id}/load?background=false", modelId)
                 .retrieve()
                 .body(RemoteModelInfo.class);
     }
@@ -137,6 +147,8 @@ public class InferenceClient {
             String name,
             String type,
             Integer dimension,
+            Double defaultThreshold,
+            boolean requiresAuth,
             String description,
             List<String> languages,
             String vramHint,
@@ -156,7 +168,10 @@ public class InferenceClient {
     public record EmbeddingResponse(String model_id, int dimension, List<Double> embedding) {
     }
 
-    public record TagAnalyzeResponse(String model_id, Map<String, Double> tags) {
+    public record PredictedTag(String name, double score, String category) {
+    }
+
+    public record TagAnalyzeResponse(String model_id, List<PredictedTag> tags) {
     }
 
     public record VectorAnalyzeResponse(String model_id, int dimension, List<Double> embedding) {

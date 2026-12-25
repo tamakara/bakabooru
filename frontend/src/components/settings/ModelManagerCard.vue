@@ -1,11 +1,12 @@
 <script setup lang="ts">
-import { computed, ref } from 'vue'
+import { computed, ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
 import {
   NAlert,
   NButton,
   NCard,
   NDivider,
+  NInputNumber,
   NPopconfirm,
   NProgress,
   NSpace,
@@ -13,15 +14,20 @@ import {
   NTag,
   NText,
   useMessage,
+  useNotification,
 } from 'naive-ui'
 import { modelsApi, type ModelInfoDto } from '../../api/models'
 import { analysisApi } from '../../api/analysis'
 import { extractErrorMessage } from '../../api/client'
+import { clearPendingActivation, trackPendingActivation } from '../../composables/useModelActivationMonitor'
 
 const message = useMessage()
+const notification = useNotification()
 const queryClient = useQueryClient()
-// Track in-flight HTTP actions independently per model ID so concurrent clicks never clobber each other
+// Track in-flight HTTP requests independently per model ID so concurrent clicks never clobber each other
 const busyIds = ref<Set<string>>(new Set())
+const savingThresholdIds = ref<Set<string>>(new Set())
+const thresholdDrafts = ref<Record<string, number>>({})
 
 function setBusy(id: string, busy: boolean) {
   const next = new Set(busyIds.value)
@@ -30,16 +36,40 @@ function setBusy(id: string, busy: boolean) {
   busyIds.value = next
 }
 
+function setSavingThreshold(id: string, saving: boolean) {
+  const next = new Set(savingThresholdIds.value)
+  if (saving) next.add(id)
+  else next.delete(id)
+  savingThresholdIds.value = next
+}
+
 const { data: models, isLoading, isError, refetch } = useQuery({
   queryKey: ['models'],
   queryFn: modelsApi.list,
   refetchInterval: (query) => {
     const items = query.state.data ?? []
-    const activeWork = items.some((m) => m.state === 'DOWNLOADING' || m.loadState === 'LOADING')
+    const activeWork = items.some((m) => m.activating || m.state === 'DOWNLOADING' || m.loadState === 'LOADING')
     return activeWork ? 1000 : 5000
   },
   retry: 1,
 })
+
+watch(
+  models,
+  (list) => {
+    if (!list) return
+    const next = { ...thresholdDrafts.value }
+    for (const m of list) {
+      if (m.type === 'TAGGER' && typeof m.threshold === 'number' && !(m.id in next)) {
+        next[m.id] = m.threshold
+      }
+    }
+    thresholdDrafts.value = next
+  },
+  { immediate: true },
+)
+
+const hasActivatingModel = computed(() => (models.value ?? []).some((m) => m.activating))
 
 const embeddingModels = computed(() => (models.value ?? []).filter((m) => m.type === 'EMBEDDING'))
 const taggerModels = computed(() => (models.value ?? []).filter((m) => m.type === 'TAGGER'))
@@ -62,10 +92,52 @@ function formatMB(bytes: number) {
   return `${(bytes / 1024 / 1024).toFixed(1)} MB`
 }
 
+function hasOtherActivating(items: ModelInfoDto[], currentId: string) {
+  return items.some((item) => item.activating && item.id !== currentId)
+}
+
+function isThresholdDirty(model: ModelInfoDto) {
+  const draft = thresholdDrafts.value[model.id]
+  return typeof draft === 'number' && typeof model.threshold === 'number' && Math.abs(draft - model.threshold) >= 0.001
+}
+
+function patchModelCache(updated: ModelInfoDto) {
+  queryClient.setQueryData<ModelInfoDto[]>(['models'], (old) => {
+    if (!old) return old
+    return old.map((item) => {
+      if (item.id === updated.id) return updated
+      if (updated.active && item.type === updated.type) {
+        return { ...item, active: false }
+      }
+      return item
+    })
+  })
+}
+
+async function handleSaveThreshold(model: ModelInfoDto, overrideValue?: number) {
+  const value = overrideValue ?? thresholdDrafts.value[model.id]
+  if (typeof value !== 'number' || !Number.isFinite(value)) return
+  setSavingThreshold(model.id, true)
+  try {
+    const updated = await modelsApi.updateThreshold(model.id, value)
+    thresholdDrafts.value = {
+      ...thresholdDrafts.value,
+      [model.id]: updated.threshold ?? value,
+    }
+    patchModelCache(updated)
+    message.success(`${model.name} 置信度阈值已更新为 ${(updated.threshold ?? value).toFixed(2)}`)
+  } catch (err) {
+    message.error(extractErrorMessage(err, '保存阈值失败'))
+  } finally {
+    setSavingThreshold(model.id, false)
+  }
+}
+
 async function handleDownload(model: ModelInfoDto) {
   setBusy(model.id, true)
   try {
-    await modelsApi.download(model.id)
+    const updated = await modelsApi.download(model.id)
+    patchModelCache(updated)
     await queryClient.invalidateQueries({ queryKey: ['models'] })
     message.info(`已开始后台下载 ${model.name}`)
   } catch (err) {
@@ -79,14 +151,22 @@ async function handleEnable(model: ModelInfoDto) {
   setBusy(model.id, true)
   try {
     const updated = await modelsApi.enable(model.id)
-    await queryClient.invalidateQueries({ queryKey: ['models'] })
-    if (updated.loadState === 'LOADED') {
-      message.success(`已启用 ${model.name}`)
-    } else {
-      message.success(`已启用 ${model.name}，正在后台加载到显存`)
+    if (updated.activating) {
+      trackPendingActivation(model.id, model.name)
+      patchModelCache(updated)
+      message.info(`正在启动 ${model.name}，启动成功后将自动切换`)
+    } else if (updated.active) {
+      clearPendingActivation(model.id)
+      patchModelCache(updated)
+      notification.success({
+        title: '模型切换成功',
+        content: `已切换为 ${model.name}`,
+        duration: 4000,
+      })
     }
+    await queryClient.invalidateQueries({ queryKey: ['models'] })
   } catch (err) {
-    message.error(extractErrorMessage(err, '启用模型失败'))
+    message.error(extractErrorMessage(err, '启动模型失败'))
   } finally {
     setBusy(model.id, false)
   }
@@ -95,7 +175,9 @@ async function handleEnable(model: ModelInfoDto) {
 async function handleDisable(model: ModelInfoDto) {
   setBusy(model.id, true)
   try {
-    await modelsApi.disable(model.id)
+    clearPendingActivation(model.id)
+    const updated = await modelsApi.disable(model.id)
+    patchModelCache(updated)
     await queryClient.invalidateQueries({ queryKey: ['models'] })
     message.info(`已停用 ${model.name}`)
   } catch (err) {
@@ -108,7 +190,9 @@ async function handleDisable(model: ModelInfoDto) {
 async function handleDelete(model: ModelInfoDto) {
   setBusy(model.id, true)
   try {
-    await modelsApi.delete(model.id)
+    clearPendingActivation(model.id)
+    const updated = await modelsApi.delete(model.id)
+    patchModelCache(updated)
     await queryClient.invalidateQueries({ queryKey: ['models'] })
     message.success(`已清除 ${model.name} 本地权重`)
   } catch (err) {
@@ -139,7 +223,7 @@ const backfillTagsMutation = useMutation({
 const sections = computed(() => [
   {
     title: '语义检索模型',
-    subtitle: '用于语义搜索、以图搜图与相似图查找（同类仅启用一个）',
+    subtitle: '用于语义搜索、以图搜图与相似图查找',
     items: embeddingModels.value,
   },
   {
@@ -152,7 +236,7 @@ const sections = computed(() => [
 
 <template>
   <n-card size="small" title="模型管理">
-    <n-alert v-if="isError" type="warning" title="推理服务未连接" class="mb-4">
+    <n-alert v-if="isError && !hasActivatingModel" type="warning" title="推理服务未连接" class="mb-4">
       <div class="flex items-center justify-between gap-2">
         <span>无法获取模型列表（图库浏览与关键词检索仍可正常使用）。</span>
         <n-button size="tiny" @click="refetch()">重试</n-button>
@@ -214,16 +298,19 @@ const sections = computed(() => [
                   <div class="flex flex-wrap items-center gap-2">
                     <span class="font-medium text-sm">{{ model.name }}</span>
 
-                    <!-- 启用与后台加载状态分离显示 -->
                     <n-tag v-if="model.active" size="tiny" type="success">当前启用</n-tag>
-                    <n-tag v-if="model.active && model.loadState === 'LOADING'" size="tiny" type="info">
-                      后台加载中...
+
+                    <n-tag v-if="model.activating" size="tiny" type="info">
+                      启动中...
+                    </n-tag>
+                    <n-tag v-else-if="model.active && model.loadState === 'LOADING'" size="tiny" type="info">
+                      显存预热中...
                     </n-tag>
                     <n-tag v-else-if="model.active && model.loadState === 'LOADED'" size="tiny" :bordered="false" type="success">
-                      已驻留显存
+                      已就绪
                     </n-tag>
                     <n-tag v-else-if="model.loadState === 'FAILED'" size="tiny" type="error">
-                      加载失败
+                      启动失败
                     </n-tag>
                     <n-tag v-else-if="!model.active && model.state === 'READY'" size="tiny" :bordered="false">
                       已下载
@@ -236,6 +323,10 @@ const sections = computed(() => [
                     </n-tag>
                     <n-tag v-else-if="!model.active" size="tiny" :bordered="false">
                       未下载
+                    </n-tag>
+
+                    <n-tag v-if="model.requiresAuth && model.state !== 'READY'" size="tiny" type="warning" :bordered="false">
+                      需 HF Token
                     </n-tag>
                   </div>
 
@@ -268,12 +359,13 @@ const sections = computed(() => [
                   </div>
                 </div>
 
-                <n-space size="small" class="shrink-0">
+                <n-space size="small" align="center" :wrap="false" class="shrink-0">
                   <n-button
                     v-if="model.state === 'NOT_INSTALLED' || model.state === 'FAILED'"
                     size="small"
                     type="primary"
                     secondary
+                    class="w-[88px]"
                     :loading="busyIds.has(model.id)"
                     @click="handleDownload(model)"
                   >
@@ -281,34 +373,95 @@ const sections = computed(() => [
                   </n-button>
 
                   <n-button
+                    v-else-if="model.activating"
+                    size="small"
+                    type="primary"
+                    class="w-[88px]"
+                    loading
+                    disabled
+                  >
+                    启动中
+                  </n-button>
+
+                  <n-button
                     v-else-if="model.state === 'READY' && (!model.active || model.loadState === 'FAILED')"
                     size="small"
                     type="primary"
+                    class="w-[88px]"
                     :loading="busyIds.has(model.id)"
+                    :disabled="hasOtherActivating(section.items, model.id)"
                     @click="handleEnable(model)"
                   >
-                    {{ model.loadState === 'FAILED' ? '重试加载' : '启用' }}
+                    {{ model.loadState === 'FAILED' ? '重试启动' : '启用' }}
                   </n-button>
 
                   <n-button
                     v-else-if="model.active"
                     size="small"
                     secondary
+                    class="w-[88px]"
                     :loading="busyIds.has(model.id)"
+                    :disabled="hasOtherActivating(section.items, model.id)"
                     @click="handleDisable(model)"
                   >
                     停用
                   </n-button>
 
-                  <n-popconfirm v-if="model.state === 'READY'" @positive-click="handleDelete(model)">
+                  <n-popconfirm
+                    v-if="model.state === 'READY'"
+                    :disabled="model.activating || busyIds.has(model.id)"
+                    @positive-click="handleDelete(model)"
+                  >
                     <template #trigger>
-                      <n-button size="small" quaternary type="error" :disabled="busyIds.has(model.id)">
+                      <n-button
+                        size="small"
+                        quaternary
+                        type="error"
+                        :disabled="model.activating || busyIds.has(model.id)"
+                      >
                         删除缓存
                       </n-button>
                     </template>
                     仅删除本地模型权重文件，保留已生成的向量和标签。
                   </n-popconfirm>
                 </n-space>
+              </div>
+
+              <!-- 标签模型独立置信度阈值 -->
+              <div
+                v-if="model.type === 'TAGGER' && model.defaultThreshold != null"
+                class="flex flex-wrap items-center gap-2 pt-2 border-t border-gray-100 dark:border-neutral-800/80 text-xs"
+              >
+                <n-text depth="3">置信度阈值</n-text>
+                <n-input-number
+                  v-model:value="thresholdDrafts[model.id]"
+                  size="tiny"
+                  :min="0.05"
+                  :max="0.99"
+                  :step="0.05"
+                  :precision="2"
+                  class="w-24"
+                />
+                <n-button
+                  size="tiny"
+                  type="primary"
+                  secondary
+                  :disabled="!isThresholdDirty(model)"
+                  :loading="savingThresholdIds.has(model.id)"
+                  @click="handleSaveThreshold(model)"
+                >
+                  应用
+                </n-button>
+                <n-button
+                  v-if="typeof model.threshold === 'number' && Math.abs(model.threshold - model.defaultThreshold) >= 0.001"
+                  size="tiny"
+                  quaternary
+                  :loading="savingThresholdIds.has(model.id)"
+                  @click="handleSaveThreshold(model, model.defaultThreshold)"
+                >
+                  恢复默认 ({{ model.defaultThreshold.toFixed(2) }})
+                </n-button>
+                <n-text v-else depth="3">推荐默认 {{ model.defaultThreshold.toFixed(2) }}</n-text>
               </div>
 
               <!-- 实时下载进度 -->
@@ -322,8 +475,8 @@ const sections = computed(() => [
                 </div>
               </div>
 
-              <!-- 下载或加载错误提示 -->
-              <n-alert v-if="model.errorMessage || model.loadError" type="error" :bordered="false" class="text-xs">
+              <!-- 下载或启动错误提示 -->
+              <n-alert v-if="!model.activating && (model.errorMessage || model.loadError)" type="error" :bordered="false" class="text-xs">
                 {{ model.loadError || model.errorMessage }}
               </n-alert>
             </div>

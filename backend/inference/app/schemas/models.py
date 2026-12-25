@@ -5,6 +5,7 @@ from pydantic import BaseModel, Field
 
 class DownloadModelRequest(BaseModel):
     hf_endpoint: str | None = Field(default=None, alias="hfEndpoint")
+    hf_token: str | None = Field(default=None, alias="hfToken")
     auto_load: bool = Field(default=False, alias="autoLoad")
 
     model_config = {"populate_by_name": True}
@@ -15,6 +16,8 @@ class ModelInfoResponse(BaseModel):
     name: str
     type: str
     dimension: int | None = None
+    defaultThreshold: float | None = None
+    requiresAuth: bool = False
     description: str
     languages: list[str]
     vramHint: str

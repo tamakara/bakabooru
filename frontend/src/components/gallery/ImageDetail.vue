@@ -66,13 +66,14 @@ const tagSearchOptions = ref<AutoCompleteOption[]>([])
 const addingTag = ref(false)
 const recomputing = ref(false)
 
-const tagTypeOrder = ['copyright', 'character', 'artist', 'general', 'meta', 'rating', 'year']
+const tagTypeOrder = ['copyright', 'character', 'artist', 'general', 'meta', 'quality', 'rating', 'year']
 const tagTypeMap: Record<string, string> = {
   copyright: '版权',
   character: '角色',
   artist: '作者',
   general: '一般',
   meta: '元数据',
+  quality: '质量',
   rating: '分级',
   year: '年份',
 }
@@ -118,6 +119,8 @@ function getTagColor(type: string) {
       return { color: 'rgba(255, 23, 68, 0.15)', textColor: '#ff5252' }
     case 'meta':
       return { color: 'rgba(255, 145, 0, 0.15)', textColor: '#ffab40' }
+    case 'quality':
+      return { color: 'rgba(0, 191, 165, 0.15)', textColor: '#1de9b6' }
     case 'rating':
       return { color: 'rgba(158, 158, 158, 0.15)', textColor: '#bdbdbd' }
     case 'year':

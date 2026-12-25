@@ -1,7 +1,7 @@
 <script setup lang="ts">
 import { ref, watch } from 'vue'
 import { useMutation, useQuery, useQueryClient } from '@tanstack/vue-query'
-import { NButton, NCard, NForm, NFormItem, NInput, NInputNumber, NSpace, useMessage } from 'naive-ui'
+import { NButton, NCard, NForm, NFormItem, NInput, NSpace, NText, useMessage } from 'naive-ui'
 import { settingsApi } from '../../api/settings'
 import { authApi } from '../../api/auth'
 import { useAppConfigStore } from '../../stores/appConfig'
@@ -12,8 +12,8 @@ const queryClient = useQueryClient()
 const appConfig = useAppConfigStore()
 
 const siteTitle = ref('智能数字资产管理系统')
-const tagThreshold = ref(0.61)
 const hfEndpoint = ref('')
+const hfToken = ref('')
 const passwordForm = ref({ password: '', confirm: '' })
 
 const { data } = useQuery({
@@ -26,9 +26,8 @@ watch(
   (val) => {
     if (!val) return
     siteTitle.value = val['app.site-title'] || '智能数字资产管理系统'
-    const num = Number(val['analysis.tag-threshold'])
-    tagThreshold.value = Number.isFinite(num) ? num : 0.61
     hfEndpoint.value = val['model.hf-endpoint'] || ''
+    hfToken.value = val['model.hf-token'] || ''
   },
   { immediate: true }
 )
@@ -37,8 +36,8 @@ const saveSettingsMutation = useMutation({
   mutationFn: () =>
     settingsApi.update({
       'app.site-title': siteTitle.value.trim(),
-      'analysis.tag-threshold': String(tagThreshold.value),
       'model.hf-endpoint': hfEndpoint.value.trim(),
+      'model.hf-token': hfToken.value.trim(),
     }),
   onSuccess: async (updated) => {
     await queryClient.invalidateQueries({ queryKey: ['settings'] })
@@ -76,18 +75,27 @@ function handleUpdatePassword() {
             <n-input v-model:value="siteTitle" placeholder="例如：智能数字资产管理系统 或 BaKaBooru" />
           </n-form-item>
 
-          <n-form-item label="标签置信度阈值">
-            <n-input-number v-model:value="tagThreshold" :min="0" :max="1" :step="0.01" :precision="2" class="w-full" />
+          <n-form-item label="Hugging Face Token（受限模型下载需填写）">
+            <n-input
+              v-model:value="hfToken"
+              type="password"
+              show-password-on="click"
+              placeholder="hf_...（建议使用 Read 只读 Token）"
+              clearable
+            />
           </n-form-item>
         </div>
 
         <n-form-item label="模型下载源（留空默认官方 https://huggingface.co）">
           <div class="flex w-full flex-col gap-2">
             <n-input v-model:value="hfEndpoint" placeholder="https://huggingface.co 或 https://hf-mirror.com" clearable />
-            <n-space size="small">
-              <n-button size="tiny" secondary @click="hfEndpoint = ''">官方源</n-button>
-              <n-button size="tiny" secondary @click="hfEndpoint = 'https://hf-mirror.com'">国内镜像 (hf-mirror.com)</n-button>
-            </n-space>
+            <div class="flex flex-wrap items-center justify-between gap-2">
+              <n-space size="small">
+                <n-button size="tiny" secondary @click="hfEndpoint = ''">官方源</n-button>
+                <n-button size="tiny" secondary @click="hfEndpoint = 'https://hf-mirror.com'">国内镜像 (hf-mirror.com)</n-button>
+              </n-space>
+              <n-text depth="3" class="text-xs">标签模型的置信度阈值请在上方「模型管理」中按模型单独调整</n-text>
+            </div>
           </div>
         </n-form-item>
       </n-form>

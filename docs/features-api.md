@@ -40,13 +40,15 @@
 | `POST` | `/api/models/{id}/download` | 异步下载模型权重（使用当前配置的 HF 镜像源） |
 | `POST` | `/api/models/{id}/enable` | 免重启热加载并启用模型（自动卸载同类型旧模型释放显存） |
 | `POST` | `/api/models/{id}/disable` | 停用并卸载模型释放显存 |
+| `PUT` | `/api/models/{id}/threshold` | 按标签模型单独调整置信度阈值（0~1） |
 | `DELETE` | `/api/models/{id}` | 删除模型本地缓存文件 |
 | `GET` | `/api/analysis/summary` | 获取后台分析队列统计及最近失败任务（供前端进度浮窗轮询） |
 | `POST` | `/api/analysis/backfill-vectors` | 一键为所有缺少当前模型向量的历史图片入队 |
+| `POST` | `/api/analysis/backfill-tags` | 一键为所有缺少自动标签的历史图片入队 |
 | `POST` / `DELETE` | `/api/analysis/retry-failed` / `/failed` | 批量重试或清空失败任务 |
 | `POST` | `/api/analysis/images/{id}/tags\|vectors` | 单张触发重算标签或向量 |
 | `POST` | `/api/analysis/batch/tags\|vectors` | 批量触发重算标签或向量 |
-| `GET` / `PUT` | `/api/settings` | 读取或更新基础偏好（`app.site-title`、`analysis.tag-threshold`、`model.hf-endpoint`） |
+| `GET` / `PUT` | `/api/settings` | 读取或更新基础偏好（`app.site-title`、`model.hf-endpoint`、`model.hf-token`） |
 
 ## Inference Engine 内部 API（`backend/inference`，仅内部网络访问，100% 无状态）
 
@@ -54,10 +56,10 @@
 | --- | --- | --- |
 | `GET` | `/health` | 运行设备（`cuda`/`cpu`）与已加载/已下载模型状态 |
 | `GET` | `/v1/models` | 模型清单与实时下载字节进度 |
-| `POST` | `/v1/models/{id}/download` | 后台下载并支持动态指定 `hfEndpoint` 与 `autoLoad` |
+| `POST` | `/v1/models/{id}/download` | 后台下载并支持动态指定 `hfEndpoint`、`hfToken` 与 `autoLoad` |
 | `POST` | `/v1/models/{id}/load\|unload` | 热加载或卸载模型 |
 | `DELETE` | `/v1/models/{id}` | 删除模型目录 |
-| `POST` | `/v1/images/tags` | 接收 multipart 图像字节并生成标签（`model_id`、`threshold`） |
+| `POST` | `/v1/images/tags` | 接收 multipart 图像字节并生成带分类的结构化标签（`model_id`、`threshold`） |
 | `POST` | `/v1/images/vectors` | 接收 multipart 图像字节并提取归一化图像向量（`model_id`） |
 | `POST` | `/v1/embeddings/text` | 生成归一化文本查询向量 |
 | `POST` | `/v1/embeddings/image-file` | 从上传图片字节生成归一化图像向量 |

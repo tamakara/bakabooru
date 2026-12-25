@@ -18,7 +18,12 @@ async def list_models() -> list[dict]:
 async def download_model(model_id: str, body: DownloadModelRequest | None = None) -> dict:
     try:
         req = body or DownloadModelRequest()
-        return registry.start_download(model_id, hf_endpoint=req.hf_endpoint, auto_load=req.auto_load)
+        return registry.start_download(
+            model_id,
+            hf_endpoint=req.hf_endpoint,
+            hf_token=req.hf_token,
+            auto_load=req.auto_load,
+        )
     except KeyError as exc:
         raise HTTPException(status_code=404, detail=str(exc)) from exc
     except ValueError as exc:

@@ -38,9 +38,29 @@ def format_download_error(exc: Exception, endpoint: str) -> str:
         return f"连接模型仓库失败（{endpoint}），请检查网络或切换至国内镜像源（https://hf-mirror.com）。详情：{msg}"
     if "404" in lower or "not found" in lower:
         return f"模型仓库或文件不存在（{endpoint}）：{msg}"
-    if "401" in lower or "403" in lower:
-        return f"访问模型仓库被拒绝（{endpoint}）：{msg}"
+    if "401" in lower or "403" in lower or "gated" in lower or "unauthorized" in lower:
+        return (
+            f"访问模型仓库被拒绝（{endpoint}），该模型为受限仓库，"
+            "请先在 Hugging Face 页面同意模型协议并在「基础设置」中配置只读 HF Token。"
+        )
     return f"下载失败（{endpoint}）：{msg}"
+
+
+def resolve_effective_endpoint(spec: ModelSpec, endpoint: str) -> str:
+    """
+    Mirrors like hf-mirror.com redirect gated repositories (HTTP 308) to huggingface.co,
+    which causes HTTP clients (httpx) to strip Authorization headers across origins and fail
+    with 401 on xet/LFS token endpoints. Use the official endpoint directly for gated repos.
+    """
+    if spec.requires_auth and endpoint != DEFAULT_HF_ENDPOINT:
+        logger.info(
+            "Model %s requires authentication; using %s directly instead of mirror %s to preserve auth headers",
+            spec.id,
+            DEFAULT_HF_ENDPOINT,
+            endpoint,
+        )
+        return DEFAULT_HF_ENDPOINT
+    return endpoint
 
 
 def make_progress_tqdm(on_file_bytes: Callable[[int], None]) -> type[tqdm]:
@@ -112,6 +132,7 @@ class ModelDownloader:
         self,
         spec: ModelSpec,
         hf_endpoint: str | None = None,
+        hf_token: str | None = None,
         on_complete: Callable[[str], None] | None = None,
     ) -> DownloadProgress:
         if self.is_downloaded(spec):
@@ -119,7 +140,12 @@ class ModelDownloader:
                 on_complete(spec.id)
             return DownloadProgress(state="READY", percent=100.0)
 
-        endpoint = normalize_hf_endpoint(hf_endpoint)
+        endpoint = resolve_effective_endpoint(spec, normalize_hf_endpoint(hf_endpoint))
+        token = (hf_token or "").strip() or None
+        if spec.requires_auth and not token:
+            raise ValueError(
+                "该模型为受限仓库，请先在「基础设置」中配置只读 Hugging Face Token，并确认已在 Hugging Face 页面同意模型协议。"
+            )
 
         with self._lock:
             current = self._progress.get(spec.id)
@@ -130,7 +156,7 @@ class ModelDownloader:
 
         thread = threading.Thread(
             target=self._run_download,
-            args=(spec, endpoint, on_complete),
+            args=(spec, endpoint, token, on_complete),
             daemon=True,
         )
         thread.start()
@@ -150,6 +176,7 @@ class ModelDownloader:
         self,
         spec: ModelSpec,
         endpoint: str,
+        token: str | None,
         on_complete: Callable[[str], None] | None,
     ) -> None:
         target = self.model_dir(spec.id)
@@ -159,8 +186,8 @@ class ModelDownloader:
             marker.unlink(missing_ok=True)
 
         try:
-            api = HfApi(endpoint=endpoint)
-            info = api.model_info(repo_id=spec.repo_id, files_metadata=True)
+            api = HfApi(endpoint=endpoint, token=token)
+            info = api.model_info(repo_id=spec.repo_id, files_metadata=True, token=token)
             matched_files: list[tuple[str, int]] = []
             for sibling in info.siblings or []:
                 rfilename = sibling.rfilename
@@ -203,6 +230,7 @@ class ModelDownloader:
                     filename=filename,
                     local_dir=str(target),
                     endpoint=endpoint,
+                    token=token,
                     tqdm_class=make_progress_tqdm(_on_chunk),
                 )
 

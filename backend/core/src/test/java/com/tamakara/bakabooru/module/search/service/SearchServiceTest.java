@@ -50,11 +50,11 @@ class SearchServiceTest {
         ModelService modelService = mock(ModelService.class);
         SettingService settings = mock(SettingService.class);
 
-        when(settings.getActiveEmbeddingId()).thenReturn("clip-vit-base-patch32");
-        when(modelService.dimensionOf("clip-vit-base-patch32")).thenReturn(512);
-        when(client.encodeText("blue sky", "clip-vit-base-patch32"))
-                .thenReturn(new InferenceClient.EmbeddingResponse("clip-vit-base-patch32", 2, List.of(0.6, 0.8)));
-        when(repo.searchHybridRrf(anyString(), anyList(), eq("clip-vit-base-patch32"), eq(512),
+        when(settings.getActiveEmbeddingId()).thenReturn("siglip2-base-patch16-224");
+        when(modelService.dimensionOf("siglip2-base-patch16-224")).thenReturn(768);
+        when(client.encodeText("blue sky", "siglip2-base-patch16-224"))
+                .thenReturn(new InferenceClient.EmbeddingResponse("siglip2-base-patch16-224", 2, List.of(0.6, 0.8)));
+        when(repo.searchHybridRrf(anyString(), anyList(), eq("siglip2-base-patch16-224"), eq(768),
                 anySet(), anySet(), isNull(), isNull(), anyInt(), anyInt())).thenReturn(List.of());
 
         SearchService service = new SearchService(repo, embRepo, client, modelService, settings, Caffeine.newBuilder().build());
@@ -65,6 +65,6 @@ class SearchServiceTest {
         service.search(req);
         service.search(req);
 
-        verify(client, times(1)).encodeText("blue sky", "clip-vit-base-patch32");
+        verify(client, times(1)).encodeText("blue sky", "siglip2-base-patch16-224");
     }
 }

@@ -12,6 +12,13 @@ ModelType = Literal["EMBEDDING", "TAGGER"]
 
 
 @dataclass(frozen=True)
+class PredictedTag:
+    name: str
+    score: float
+    category: str = "general"
+
+
+@dataclass(frozen=True)
 class ModelSpec:
     id: str
     name: str
@@ -22,6 +29,8 @@ class ModelSpec:
     languages: list[str]
     vram_hint: str
     dimension: int | None = None
+    default_threshold: float | None = None
+    requires_auth: bool = False
     allow_patterns: list[str] = field(default_factory=list)
     required_files: list[str] = field(default_factory=list)
     options: dict[str, object] = field(default_factory=dict)
@@ -54,5 +63,5 @@ class BaseEmbeddingAdapter(BaseModelAdapter):
 
 class BaseTaggerAdapter(BaseModelAdapter):
     @abstractmethod
-    def predict_tags(self, image: Image.Image, threshold: float = 0.61) -> dict[str, float]:
-        """Return mapping of tag_name -> confidence score."""
+    def predict_tags(self, image: Image.Image, threshold: float = 0.55) -> list[PredictedTag]:
+        """Return list of predicted tags with confidence scores and normalized categories."""

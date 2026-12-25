@@ -7,7 +7,7 @@ import numpy as np
 from fastapi.testclient import TestClient
 from PIL import Image
 
-from app.adapters.base import BaseEmbeddingAdapter
+from app.adapters.base import BaseEmbeddingAdapter, ModelSpec
 from app.main import app
 from app.registry.catalog import MODEL_CATALOG
 from app.registry.downloader import (
@@ -16,6 +16,7 @@ from app.registry.downloader import (
     format_download_error,
     make_progress_tqdm,
     normalize_hf_endpoint,
+    resolve_effective_endpoint,
 )
 from app.registry.manager import ModelRegistry, registry
 
@@ -26,12 +27,12 @@ class FakeEmbeddingAdapter(BaseEmbeddingAdapter):
         self.closed = False
 
     def encode_text(self, text: str) -> np.ndarray:
-        dim = self.spec.dimension or 512
+        dim = self.spec.dimension or 768
         vec = np.ones(dim, dtype=np.float32)
         return vec / np.linalg.norm(vec)
 
     def encode_image(self, image) -> np.ndarray:
-        dim = self.spec.dimension or 512
+        dim = self.spec.dimension or 768
         vec = np.ones(dim, dtype=np.float32)
         return vec / np.linalg.norm(vec)
 
@@ -49,7 +50,24 @@ def _mark_downloaded(cache_dir: Path, model_id: str) -> None:
     (mdir / COMPLETE_MARKER).write_text("ok\n", encoding="utf-8")
 
 
+def _dummy_second_embedding_spec() -> ModelSpec:
+    return ModelSpec(
+        id="dummy-embedding-alt",
+        name="Dummy Alt",
+        type="EMBEDDING",
+        repo_id="example/dummy-alt",
+        adapter="dual_encoder",
+        description="test alt model",
+        languages=["en"],
+        vram_hint="~0.5 GB",
+        dimension=512,
+        allow_patterns=["onnx/vision_model.onnx"],
+        required_files=["onnx/vision_model.onnx"],
+    )
+
+
 def test_hot_load_unloads_previous_same_type_model(tmp_path: Path, monkeypatch):
+    monkeypatch.setitem(MODEL_CATALOG, "dummy-embedding-alt", _dummy_second_embedding_spec())
     reg = ModelRegistry(cache_dir=tmp_path)
     reg._ready = True
     reg._device = "cpu"
@@ -64,21 +82,21 @@ def test_hot_load_unloads_previous_same_type_model(tmp_path: Path, monkeypatch):
 
     monkeypatch.setattr(reg, "_instantiate_adapter", fake_instantiate)
 
-    _mark_downloaded(tmp_path, "clip-vit-base-patch32")
+    _mark_downloaded(tmp_path, "dummy-embedding-alt")
     _mark_downloaded(tmp_path, "siglip2-base-patch16-224")
 
-    info1 = reg.load("clip-vit-base-patch32")
+    info1 = reg.load("dummy-embedding-alt")
     assert info1["loaded"] is True
     assert info1["state"] == "READY"
 
     info2 = reg.load("siglip2-base-patch16-224")
     assert info2["loaded"] is True
-    assert created["clip-vit-base-patch32"].closed is True
-    assert reg.get_model_info("clip-vit-base-patch32")["loaded"] is False
+    assert created["dummy-embedding-alt"].closed is True
+    assert reg.get_model_info("dummy-embedding-alt")["loaded"] is False
 
 
 def test_stateless_vector_endpoint_accepts_uploaded_image(tmp_path: Path, monkeypatch):
-    spec = MODEL_CATALOG["clip-vit-base-patch32"]
+    spec = MODEL_CATALOG["siglip2-base-patch16-224"]
     fake_adapter = FakeEmbeddingAdapter(spec, tmp_path, ["CPUExecutionProvider"])
     monkeypatch.setattr(registry, "get_embedding_adapter", lambda mid: fake_adapter)
     registry._ready = True
@@ -91,14 +109,14 @@ def test_stateless_vector_endpoint_accepts_uploaded_image(tmp_path: Path, monkey
     client = TestClient(app)
     resp = client.post(
         "/v1/images/vectors",
-        params={"model_id": "clip-vit-base-patch32"},
+        params={"model_id": "siglip2-base-patch16-224"},
         files={"file": ("sample.png", buf.getvalue(), "image/png")},
     )
     assert resp.status_code == 200
     body = resp.json()
-    assert body["model_id"] == "clip-vit-base-patch32"
-    assert body["dimension"] == 512
-    assert len(body["embedding"]) == 512
+    assert body["model_id"] == "siglip2-base-patch16-224"
+    assert body["dimension"] == 768
+    assert len(body["embedding"]) == 768
 
 
 def test_normalize_hf_endpoint_and_friendly_errors(monkeypatch):
@@ -122,3 +140,87 @@ def test_progress_tqdm_reports_chunk_bytes():
     assert seen == [250, 600, 1000]
 
 
+def test_failed_load_preserves_existing_loaded_model(tmp_path: Path, monkeypatch):
+    monkeypatch.setitem(MODEL_CATALOG, "dummy-embedding-alt", _dummy_second_embedding_spec())
+    reg = ModelRegistry(cache_dir=tmp_path)
+    reg._ready = True
+    reg._device = "cpu"
+    reg._providers = ["CPUExecutionProvider"]
+
+    created: dict[str, FakeEmbeddingAdapter] = {}
+
+    def fake_instantiate(spec):
+        if spec.id == "siglip2-base-patch16-224":
+            raise ValueError("corrupted onnx weights")
+        adapter = FakeEmbeddingAdapter(spec, tmp_path / spec.id, ["CPUExecutionProvider"])
+        created[spec.id] = adapter
+        return adapter
+
+    monkeypatch.setattr(reg, "_instantiate_adapter", fake_instantiate)
+    _mark_downloaded(tmp_path, "dummy-embedding-alt")
+    _mark_downloaded(tmp_path, "siglip2-base-patch16-224")
+
+    reg.load("dummy-embedding-alt")
+    assert reg.get_model_info("dummy-embedding-alt")["loaded"] is True
+
+    try:
+        reg.load("siglip2-base-patch16-224")
+        assert False, "expected load failure"
+    except ValueError:
+        pass
+
+    assert created["dummy-embedding-alt"].closed is False
+    assert reg.get_model_info("dummy-embedding-alt")["loaded"] is True
+    failed_info = reg.get_model_info("siglip2-base-patch16-224")
+    assert failed_info["loadState"] == "FAILED"
+    assert "corrupted onnx weights" in (failed_info["loadError"] or "")
+
+
+def test_cl_tagger_v2_preprocessing_normalization_and_api(tmp_path: Path, monkeypatch):
+    from app.adapters.base import BaseTaggerAdapter, PredictedTag
+    from app.adapters.cl_tagger_v2 import ClTaggerV2Adapter
+
+    assert ClTaggerV2Adapter._normalize_tag("long hair", "General") == ("long_hair", "general")
+    assert ClTaggerV2Adapter._normalize_tag("explicit", "Rating") == ("rating_explicit", "rating")
+    assert ClTaggerV2Adapter._normalize_tag("best quality", "Quality") == ("best_quality", "quality")
+
+    class FakeTagger(BaseTaggerAdapter):
+        def predict_tags(self, image, threshold: float = 0.55):
+            return [
+                PredictedTag(name="1girl", score=0.95, category="general"),
+                PredictedTag(name="hatsune_miku", score=0.88, category="character"),
+                PredictedTag(name="rating_general", score=0.92, category="rating"),
+            ]
+
+        def close(self) -> None:
+            pass
+
+    spec = MODEL_CATALOG["cl-tagger-v2"]
+    assert spec.requires_auth is True
+    assert spec.default_threshold == 0.55
+
+    monkeypatch.setattr(registry, "get_tagger_adapter", lambda mid: FakeTagger(spec, tmp_path, ["CPUExecutionProvider"]))
+    registry._ready = True
+    registry._device = "cpu"
+
+    buf = BytesIO()
+    Image.new("RGBA", (64, 32), color=(100, 150, 200, 128)).save(buf, format="PNG")
+    client = TestClient(app)
+    resp = client.post(
+        "/v1/images/tags",
+        params={"model_id": "cl-tagger-v2", "threshold": 0.55},
+        files={"file": ("sample.png", buf.getvalue(), "image/png")},
+    )
+    assert resp.status_code == 200
+    body = resp.json()
+    assert body["model_id"] == "cl-tagger-v2"
+    assert len(body["tags"]) == 3
+    assert body["tags"][1]["name"] == "hatsune_miku"
+    assert body["tags"][1]["category"] == "character"
+
+
+def test_gated_model_resolves_to_official_endpoint():
+    gated = MODEL_CATALOG["cl-tagger-v2"]
+    public = MODEL_CATALOG["siglip2-base-patch16-224"]
+    assert resolve_effective_endpoint(gated, "https://hf-mirror.com") == DEFAULT_HF_ENDPOINT
+    assert resolve_effective_endpoint(public, "https://hf-mirror.com") == "https://hf-mirror.com"
