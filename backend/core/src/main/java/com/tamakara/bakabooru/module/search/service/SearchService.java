@@ -28,7 +28,7 @@ public class SearchService {
 
     private static final int MAX_PAGE_SIZE = 100;
     /** Calibrated default cosine similarity floor for SigLIP 2 text-to-image retrieval. */
-    private static final double DEFAULT_TEXT_MIN_SIMILARITY = 0.09;
+    private static final double DEFAULT_TEXT_MIN_SIMILARITY = 0.06;
 
     private final HybridSearchRepository searchRepository;
     private final ImageEmbeddingRepository embeddingRepository;

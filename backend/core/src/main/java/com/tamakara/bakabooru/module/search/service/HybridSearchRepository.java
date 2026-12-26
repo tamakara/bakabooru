@@ -7,6 +7,7 @@ import org.springframework.jdbc.core.RowMapper;
 import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
 import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Repository;
+import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
 import java.sql.Array;
@@ -153,6 +154,7 @@ public class HybridSearchRepository {
         return jdbcTemplate.query(sql, params, rowMapper());
     }
 
+    @Transactional(readOnly = true)
     public List<ImageThumbnailDto> searchSemantic(
             List<Float> queryVector,
             String modelId,
@@ -166,9 +168,12 @@ public class HybridSearchRepository {
             int limit,
             int offset
     ) {
+        int candidateK = Math.max(500, (offset + limit) * 4);
+        configureHnswSearch(Math.min(400, Math.max(200, offset + limit + 50)));
+
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("embedding", toVectorLiteral(queryVector))
-                .addValue("candidateK", Math.max(200, (offset + limit) * 4))
+                .addValue("candidateK", candidateK)
                 .addValue("limit", limit)
                 .addValue("offset", offset);
 
@@ -181,12 +186,45 @@ public class HybridSearchRepository {
             predicates.add("i.id <> :excludeImageId");
             params.addValue("excludeImageId", excludeImageId);
         }
+
+        VectorIndexClause idx = buildVectorClause(modelId, fixedDimension, params);
+        boolean isDefaultSimilarityDesc = (!StringUtils.hasText(sortProperty)
+                || "similarity".equalsIgnoreCase(sortProperty)
+                || "relevance".equalsIgnoreCase(sortProperty))
+                && !"ASC".equalsIgnoreCase(sortDirection);
+
+        if (isDefaultSimilarityDesc) {
+            if (maxDistance != null) {
+                predicates.add(idx.distanceExpr() + " <= :maxDistance");
+                params.addValue("maxDistance", maxDistance);
+            }
+            String sql = """
+                    SELECT i.id, i.title, i.hash, i.extension, i.width, i.height, i.status,
+                           GREATEST(0.0, 1.0 - (%s)) AS score,
+                           COALESCE((SELECT array_agg(e.model_id ORDER BY e.model_id)
+                                     FROM image_embeddings e
+                                     WHERE e.image_id = i.id AND e.status = 'READY'), ARRAY[]::text[]) AS indexed_models
+                    FROM image_embeddings ev
+                    JOIN images i ON i.id = ev.image_id
+                    WHERE %s
+                      AND ev.status = 'READY'
+                      AND ev.embedding IS NOT NULL
+                      AND %s
+                    ORDER BY %s ASC, i.id ASC
+                    LIMIT :limit OFFSET :offset
+                    """.formatted(
+                    idx.distanceExpr(),
+                    idx.modelPredicate(),
+                    String.join(" AND ", predicates),
+                    idx.distanceExpr()
+            );
+            return jdbcTemplate.query(sql, params, rowMapper());
+        }
+
         if (maxDistance != null) {
             predicates.add("vc.distance <= :maxDistance");
             params.addValue("maxDistance", maxDistance);
         }
-
-        VectorIndexClause idx = buildVectorClause(modelId, fixedDimension, params);
 
         String sql = """
                 WITH vec_candidates AS (
@@ -220,6 +258,7 @@ public class HybridSearchRepository {
         return jdbcTemplate.query(sql, params, rowMapper());
     }
 
+    @Transactional(readOnly = true)
     public List<ImageThumbnailDto> searchHybridRrf(
             String query,
             List<Float> queryVector,
@@ -234,7 +273,8 @@ public class HybridSearchRepository {
             int offset
     ) {
         String qLower = query.trim().toLowerCase();
-        int candidateK = Math.max(200, (offset + limit) * 4);
+        int candidateK = Math.max(500, (offset + limit) * 4);
+        configureHnswSearch(Math.min(400, Math.max(200, offset + limit + 50)));
         MapSqlParameterSource params = new MapSqlParameterSource()
                 .addValue("embedding", toVectorLiteral(queryVector))
                 .addValue("queryLower", qLower)
@@ -352,6 +392,14 @@ public class HybridSearchRepository {
      * emit the exact partial expression predicate so PostgreSQL always picks the HNSW index
      * even under generic prepared statement plans.
      */
+    private void configureHnswSearch(int efSearch) {
+        if (jdbcTemplate.getJdbcTemplate() == null) {
+            return;
+        }
+        jdbcTemplate.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + efSearch);
+        jdbcTemplate.getJdbcTemplate().execute("SET LOCAL hnsw.iterative_scan = relaxed_order");
+    }
+
     private VectorIndexClause buildVectorClause(String modelId, Integer fixedDimension, MapSqlParameterSource params) {
         if (fixedDimension != null && fixedDimension > 0 && modelId.matches("[a-z0-9._-]+")) {
             String dist = "(ev.embedding::vector(" + fixedDimension + ")) <=> CAST(:embedding AS vector(" + fixedDimension + "))";
