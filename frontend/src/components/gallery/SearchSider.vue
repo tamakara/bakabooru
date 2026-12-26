@@ -16,7 +16,7 @@ import {
   NText,
   NTooltip,
 } from 'naive-ui'
-import { Archive24Regular, Dismiss24Regular } from '@vicons/fluent'
+import { Archive24Regular, Dismiss24Regular, Search24Regular } from '@vicons/fluent'
 import { FILE_SIZE_OPTIONS, RESOLUTION_OPTIONS, useGalleryStore } from '../../stores/gallery'
 import TagSearchInput from './TagSearchInput.vue'
 
@@ -34,6 +34,7 @@ const statusOptions = [
 ]
 
 const sortOptions = [
+  { label: '相似度', value: 'similarity' },
   { label: '创建时间', value: 'createdAt' },
   { label: '查看次数', value: 'viewCount' },
   { label: '标题', value: 'title' },
@@ -98,11 +99,11 @@ function handleReset() {
 
 <template>
   <div class="flex flex-col h-full min-h-0 overflow-hidden">
-    <!-- 可滚动主体：1. 内容 → 2. 属性 → 3. 排序 → 4. 标签（均支持展开/折叠） -->
+    <!-- 可滚动主体：1. 检索与排序 → 2. 属性 → 3. 标签（均支持展开/折叠） -->
     <div class="flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
       <n-collapse v-model:expanded-names="galleryStore.expandedSections" display-directive="show">
-        <!-- ① 内容（分段按钮 + v-show 零延迟瞬切） -->
-        <n-collapse-item title="内容" name="search">
+        <!-- ① 检索与排序（内容检索常驻可见，命中结果支持按任意字段重排） -->
+        <n-collapse-item title="检索与排序" name="sort">
           <div class="space-y-2.5 pb-1">
             <n-radio-group
               v-model:value="galleryStore.searchTab"
@@ -175,6 +176,23 @@ function handleReset() {
                 />
               </div>
             </div>
+
+            <div class="grid grid-cols-2 gap-2 pt-1">
+              <n-select
+                v-model:value="galleryStore.sortBy"
+                :options="sortOptions"
+                size="small"
+              />
+              <n-radio-group
+                v-model:value="galleryStore.sortDirection"
+                size="small"
+                class="radio-group-full"
+                :disabled="galleryStore.sortBy === 'similarity' || galleryStore.sortBy === 'random'"
+              >
+                <n-radio-button value="ASC">升序</n-radio-button>
+                <n-radio-button value="DESC">降序</n-radio-button>
+              </n-radio-group>
+            </div>
           </div>
         </n-collapse-item>
 
@@ -238,28 +256,7 @@ function handleReset() {
           </div>
         </n-collapse-item>
 
-        <!-- ③ 排序 -->
-        <n-collapse-item title="排序" name="sort">
-          <div class="grid grid-cols-2 gap-2 pb-1">
-            <n-select
-              v-model:value="galleryStore.sortBy"
-              :options="sortOptions"
-              size="small"
-              :disabled="galleryStore.searchTab === 'IMAGE'"
-            />
-            <n-radio-group
-              v-model:value="galleryStore.sortDirection"
-              size="small"
-              class="radio-group-full"
-              :disabled="galleryStore.searchTab === 'IMAGE' || galleryStore.sortBy === 'random'"
-            >
-              <n-radio-button value="ASC">升序</n-radio-button>
-              <n-radio-button value="DESC">降序</n-radio-button>
-            </n-radio-group>
-          </div>
-        </n-collapse-item>
-
-        <!-- ④ 标签（位于最下方，新增标签不影响上方控件） -->
+        <!-- ③ 标签（位于最下方，新增标签不影响上方控件） -->
         <n-collapse-item title="标签" name="tags">
           <template #header-extra>
             <div v-if="galleryStore.tags.length > 0" class="flex items-center gap-1.5" @click.stop>
@@ -302,11 +299,15 @@ function handleReset() {
       </n-collapse>
     </div>
 
-    <!-- 底部固定重置栏：筛选变动自动检索，底部仅保留一键重置 -->
-    <div class="p-3 border-t border-gray-200 dark:border-neutral-800 shrink-0">
-      <n-button secondary size="small" block @click="handleReset">
+    <!-- 底部固定操作栏：搜索与重置常驻底部（筛选变动也会自动触发） -->
+    <div class="p-3 border-t border-gray-200 dark:border-neutral-800 shrink-0 flex gap-2">
+      <n-button type="primary" size="small" class="flex-1" @click="handleImmediateSearch">
+        <template #icon><n-icon><Search24Regular /></n-icon></template>
+        搜索
+      </n-button>
+      <n-button secondary size="small" class="flex-1" @click="handleReset">
         <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
-        重置筛选
+        重置
       </n-button>
     </div>
   </div>

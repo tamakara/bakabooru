@@ -44,7 +44,9 @@ export const searchApi = {
     threshold: number,
     page: number,
     size: number,
-    filters?: HardFilterParams
+    filters?: HardFilterParams,
+    sort?: string,
+    randomSeed?: string
   ) => {
     const form = new FormData()
     form.append('file', file)
@@ -61,6 +63,8 @@ export const searchApi = {
     if (filters?.orientations?.length) {
       for (const o of filters.orientations) params.append('orientations', o)
     }
+    if (sort) params.set('sort', sort)
+    if (randomSeed) params.set('randomSeed', randomSeed)
     return (await apiClient.post<SearchResult<ImageThumbnailDto>>(`/search/image?${params.toString()}`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })).data

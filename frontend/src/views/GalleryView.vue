@@ -99,7 +99,9 @@ const { data, isLoading, isError, error, refetch } = useQuery({
         q.threshold,
         page.value - 1,
         PAGE_SIZE,
-        buildHardFilterParams(q.form)
+        buildHardFilterParams(q.form),
+        `${q.form.sortBy},${q.form.sortDirection}`,
+        q.seed
       )
     }
     return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, PAGE_SIZE)

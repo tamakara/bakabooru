@@ -82,6 +82,9 @@ public class HybridSearchRepository {
     public List<ImageThumbnailDto> searchKeyword(
             String query,
             HardFilterCriteria filter,
+            String sortProperty,
+            String sortDirection,
+            String randomSeed,
             int limit,
             int offset
     ) {
@@ -139,9 +142,12 @@ public class HybridSearchRepository {
                 FROM scored s
                 JOIN images i ON i.id = s.id
                 WHERE s.score > 0
-                ORDER BY s.score DESC, i.id DESC
+                %s
                 LIMIT :limit OFFSET :offset
-                """.formatted(String.join(" AND ", predicates));
+                """.formatted(
+                String.join(" AND ", predicates),
+                buildSearchOrderBy("s.score DESC, i.id DESC", sortProperty, sortDirection, randomSeed)
+        );
 
         return jdbcTemplate.query(sql, params, rowMapper());
     }
@@ -153,6 +159,9 @@ public class HybridSearchRepository {
             HardFilterCriteria filter,
             Double maxDistance,
             Long excludeImageId,
+            String sortProperty,
+            String sortDirection,
+            String randomSeed,
             int limit,
             int offset
     ) {
@@ -197,9 +206,15 @@ public class HybridSearchRepository {
                 FROM vec_candidates vc
                 JOIN images i ON i.id = vc.image_id
                 WHERE %s
-                ORDER BY vc.distance ASC, i.id ASC
+                %s
                 LIMIT :limit OFFSET :offset
-                """.formatted(idx.distanceExpr(), idx.modelPredicate(), idx.distanceExpr(), String.join(" AND ", predicates));
+                """.formatted(
+                idx.distanceExpr(),
+                idx.modelPredicate(),
+                idx.distanceExpr(),
+                String.join(" AND ", predicates),
+                buildSearchOrderBy("vc.distance ASC, i.id ASC", sortProperty, sortDirection, randomSeed)
+        );
 
         return jdbcTemplate.query(sql, params, rowMapper());
     }
@@ -211,6 +226,9 @@ public class HybridSearchRepository {
             Integer fixedDimension,
             HardFilterCriteria filter,
             Double maxDistance,
+            String sortProperty,
+            String sortDirection,
+            String randomSeed,
             int limit,
             int offset
     ) {
@@ -313,7 +331,7 @@ public class HybridSearchRepository {
                                  WHERE e.image_id = i.id AND e.status = 'READY'), ARRAY[]::text[]) AS indexed_models
                 FROM fused f
                 JOIN images i ON i.id = f.image_id
-                ORDER BY f.score DESC, i.id DESC
+                %s
                 LIMIT :limit OFFSET :offset
                 """.formatted(
                 idx.distanceExpr(),
@@ -321,7 +339,8 @@ public class HybridSearchRepository {
                 idx.distanceExpr(),
                 hardWhere,
                 distanceGuard,
-                hardWhere
+                hardWhere,
+                buildSearchOrderBy("f.score DESC, i.id DESC", sortProperty, sortDirection, randomSeed)
         );
 
         return jdbcTemplate.query(sql, params, rowMapper());
@@ -434,6 +453,20 @@ public class HybridSearchRepository {
                 new MapSqlParameterSource("names", names),
                 Long.class
         );
+    }
+
+    private String buildSearchOrderBy(
+            String relevanceOrderExpr,
+            String sortProperty,
+            String sortDirection,
+            String randomSeed
+    ) {
+        if (!StringUtils.hasText(sortProperty)
+                || "similarity".equalsIgnoreCase(sortProperty)
+                || "relevance".equalsIgnoreCase(sortProperty)) {
+            return "ORDER BY " + relevanceOrderExpr;
+        }
+        return buildBrowseOrderBy(sortProperty, sortDirection, randomSeed);
     }
 
     private String buildBrowseOrderBy(String sortProperty, String sortDirection, String randomSeed) {

@@ -4,7 +4,7 @@ import { v4 as uuidv4 } from 'uuid'
 import type { HardFilterParams, ImageOrientation } from '../api/search'
 
 export type GalleryStatusFilter = 'NORMAL' | 'ANALYZING' | 'ERROR' | null
-export type GallerySortBy = 'createdAt' | 'viewCount' | 'title' | 'random'
+export type GallerySortBy = 'similarity' | 'createdAt' | 'viewCount' | 'title' | 'random'
 export type GallerySortDirection = 'ASC' | 'DESC'
 export type FileSizePresetKey = 'lt_500k' | '500k_2m' | '2m_10m' | 'gt_10m' | null
 export type ResolutionPresetKey = 'lt_1080' | '1080_2k' | '2k_4k' | 'gte_4k' | null
@@ -100,7 +100,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   const sortDirection = ref<GallerySortDirection>('DESC')
 
   // Collapse sections state (preserved across route navigation)
-  const expandedSections = ref<string[]>(['search', 'filters', 'sort', 'tags'])
+  const expandedSections = ref<string[]>(['sort', 'filters', 'tags'])
 
   // Image search state (preserved across route navigation)
   const imageFile = shallowRef<File | null>(null)
@@ -188,10 +188,21 @@ export const useGalleryStore = defineStore('gallery', () => {
   }
 
   // ===== Reactive auto-search watchers =====
-  // 1. Text query: 450ms debounce so typing doesn't spam GPU embeddings
-  watch(query, () => {
+  // 1. Text query: 450ms debounce; auto-defaults sort to similarity when typing a fresh query
+  watch(query, (newVal, oldVal) => {
     if (suppressAutoSearch) return
     if (searchTab.value !== 'TEXT') return
+    const hasText = Boolean(newVal.trim())
+    const hadText = Boolean((oldVal ?? '').trim())
+    if (hasText && !hadText && sortBy.value !== 'similarity') {
+      suppressAutoSearch = true
+      sortBy.value = 'similarity'
+      suppressAutoSearch = false
+    } else if (!hasText && hadText && sortBy.value === 'similarity') {
+      suppressAutoSearch = true
+      sortBy.value = 'createdAt'
+      suppressAutoSearch = false
+    }
     if (queryDebounceTimer) clearTimeout(queryDebounceTimer)
     queryDebounceTimer = setTimeout(() => {
       queryDebounceTimer = null
@@ -239,9 +250,19 @@ export const useGalleryStore = defineStore('gallery', () => {
     if (file) {
       imagePreviewUrl.value = URL.createObjectURL(file)
       if (!suppressAutoSearch && searchTab.value === 'IMAGE') {
+        if (sortBy.value !== 'similarity') {
+          suppressAutoSearch = true
+          sortBy.value = 'similarity'
+          suppressAutoSearch = false
+        }
         submitImageSearch()
       }
     } else if (!suppressAutoSearch && activeQuery.value.kind === 'IMAGE') {
+      if (sortBy.value === 'similarity' && !query.value.trim()) {
+        suppressAutoSearch = true
+        sortBy.value = 'createdAt'
+        suppressAutoSearch = false
+      }
       submitTextSearch()
     }
   }

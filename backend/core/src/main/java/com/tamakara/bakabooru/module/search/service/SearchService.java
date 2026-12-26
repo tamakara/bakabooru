@@ -27,6 +27,8 @@ import java.util.stream.DoubleStream;
 public class SearchService {
 
     private static final int MAX_PAGE_SIZE = 100;
+    /** Calibrated default cosine similarity floor for SigLIP 2 text-to-image retrieval. */
+    private static final double DEFAULT_TEXT_MIN_SIMILARITY = 0.09;
 
     private final HybridSearchRepository searchRepository;
     private final ImageEmbeddingRepository embeddingRepository;
@@ -55,9 +57,9 @@ public class SearchService {
                 request.getOrientations()
         );
 
+        String[] sort = parseSort(request.getSort());
         String query = request.getQuery() == null ? "" : request.getQuery().trim();
         if (!StringUtils.hasText(query)) {
-            String[] sort = parseSort(request.getSort());
             List<ImageThumbnailDto> rows = searchRepository.browse(
                     filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
             );
@@ -69,13 +71,17 @@ public class SearchService {
                 : "HYBRID";
 
         if ("KEYWORD".equals(requestedMode)) {
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
+                    query, filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
+            );
             return buildResult(rows, page, size, "KEYWORD", false, null, start);
         }
 
         String activeModel = settingService.getActiveEmbeddingId();
         if (!StringUtils.hasText(activeModel)) {
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
+                    query, filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
+            );
             return buildResult(rows, page, size, "KEYWORD", true, "尚未启用语义模型，已自动切换为关键词/标签检索", start);
         }
 
@@ -84,16 +90,21 @@ public class SearchService {
             vector = getOrComputeTextEmbedding(query, activeModel);
         } catch (Exception ex) {
             log.warn("Semantic embedding failed for query '{}', degrading to keyword search: {}", query, ex.getMessage());
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
+                    query, filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
+            );
             return buildResult(rows, page, size, "KEYWORD", true, "语义推理服务暂不可用，已自动降级为关键词/标签检索", start);
         }
 
         Integer dim = modelService.dimensionOf(activeModel);
-        Double maxDistance = toMaxDistance(request.getThreshold());
+        double effectiveThreshold = request.getThreshold() != null ? request.getThreshold() : DEFAULT_TEXT_MIN_SIMILARITY;
+        Double maxDistance = toMaxDistance(effectiveThreshold);
 
         List<ImageThumbnailDto> rows = "SEMANTIC".equals(requestedMode)
-                ? searchRepository.searchSemantic(vector, activeModel, dim, filter, maxDistance, null, fetchLimit, offset)
-                : searchRepository.searchHybridRrf(query, vector, activeModel, dim, filter, maxDistance, fetchLimit, offset);
+                ? searchRepository.searchSemantic(vector, activeModel, dim, filter, maxDistance, null,
+                        sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset)
+                : searchRepository.searchHybridRrf(query, vector, activeModel, dim, filter, maxDistance,
+                        sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset);
 
         return buildResult(rows, page, size, requestedMode, false, null, start);
     }
@@ -108,6 +119,8 @@ public class SearchService {
             Integer minLongEdge,
             Integer maxLongEdge,
             List<String> orientations,
+            String sortParam,
+            String randomSeed,
             Integer page,
             Integer size
     ) throws IOException {
@@ -130,10 +143,12 @@ public class SearchService {
         HybridSearchRepository.HardFilterCriteria filter = buildFilter(
                 tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations
         );
+        String[] sort = parseSort(StringUtils.hasText(sortParam) ? sortParam : "similarity,DESC");
 
         List<ImageThumbnailDto> rows = searchRepository.searchSemantic(
                 vector, activeModel, dim, filter,
-                toMaxDistance(threshold), null, safeSize + 1, safePage * safeSize
+                toMaxDistance(threshold), null, sort[0], sort[1], randomSeed,
+                safeSize + 1, safePage * safeSize
         );
         return buildResult(rows, safePage, safeSize, "IMAGE", false, null, start);
     }
@@ -157,7 +172,7 @@ public class SearchService {
 
         List<ImageThumbnailDto> rows = searchRepository.searchSemantic(
                 vector, activeModel, dim, HybridSearchRepository.HardFilterCriteria.empty(),
-                toMaxDistance(threshold), imageId, safeSize + 1, safePage * safeSize
+                toMaxDistance(threshold), imageId, "similarity", "DESC", null, safeSize + 1, safePage * safeSize
         );
         return buildResult(rows, safePage, safeSize, "SIMILAR", false, null, start);
     }

@@ -39,7 +39,7 @@ class HybridSearchRepositoryTest {
 
     @Test
     void searchKeywordFormatsTrigramOperatorCleanly() {
-        repository.searchKeyword("夕阳", HybridSearchRepository.HardFilterCriteria.empty(), 25, 0);
+        repository.searchKeyword("夕阳", HybridSearchRepository.HardFilterCriteria.empty(), "similarity", "DESC", null, 25, 0);
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate).query(sqlCaptor.capture(), any(MapSqlParameterSource.class), any(RowMapper.class));
@@ -56,7 +56,7 @@ class HybridSearchRepositoryTest {
         );
         repository.searchHybridRrf(
                 "海边", List.of(0.1f, 0.2f), "siglip2-base-patch16-224", 768,
-                filter, 0.8, 25, 0
+                filter, 0.8, "createdAt", "DESC", null, 25, 0
         );
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
@@ -69,6 +69,7 @@ class HybridSearchRepositoryTest {
                 .contains("i.size < :maxSize")
                 .contains("GREATEST(i.width, i.height) >= :minLongEdge")
                 .contains("i.width > i.height * 1.05")
+                .contains("ORDER BY i.created_at DESC, i.id DESC")
                 .doesNotContain("%%");
     }
 }

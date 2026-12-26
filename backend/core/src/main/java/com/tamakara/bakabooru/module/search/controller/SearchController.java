@@ -33,11 +33,13 @@ public class SearchController {
             @RequestParam(required = false) Integer minLongEdge,
             @RequestParam(required = false) Integer maxLongEdge,
             @RequestParam(required = false) java.util.List<String> orientations,
+            @RequestParam(required = false) String sort,
+            @RequestParam(required = false) String randomSeed,
             @RequestParam(required = false, defaultValue = "0") Integer page,
             @RequestParam(required = false, defaultValue = "24") Integer size
     ) throws IOException {
         return searchService.searchByImage(
-                file, threshold, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations, page, size
+                file, threshold, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations, sort, randomSeed, page, size
         );
     }
 

@@ -236,7 +236,7 @@ function jobStatusTag(status: ModelJobItem['status']): { label: string; type: 'd
     <div v-else class="space-y-4">
       <!-- ① 当前所选模型信息与启停控制 -->
       <div class="space-y-3">
-        <div class="flex flex-wrap items-start justify-between gap-3">
+        <div class="flex flex-col sm:flex-row sm:items-start sm:justify-between gap-3">
           <div class="min-w-0 flex-1 space-y-1">
             <div class="flex flex-wrap items-center gap-2">
               <span class="font-medium text-sm">{{ selectedModel.name }}</span>
