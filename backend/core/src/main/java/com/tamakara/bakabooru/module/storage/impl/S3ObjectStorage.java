@@ -4,6 +4,8 @@ import com.tamakara.bakabooru.config.StorageProperties;
 import com.tamakara.bakabooru.module.storage.spi.ObjectStorage;
 import io.minio.*;
 import io.minio.errors.ErrorResponseException;
+import io.minio.messages.DeleteError;
+import io.minio.messages.DeleteObject;
 import jakarta.annotation.PostConstruct;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -143,6 +145,40 @@ public class S3ObjectStorage implements ObjectStorage {
             client.removeObject(RemoveObjectArgs.builder().bucket(bucket).object(key).build());
         } catch (Exception ex) {
             log.warn("Failed to delete S3 object {}: {}", key, ex.getMessage());
+        }
+    }
+
+    @Override
+    public void deleteBatch(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        java.util.List<DeleteObject> batch = new java.util.ArrayList<>(Math.min(keys.size(), 1000));
+        for (String key : keys) {
+            batch.add(new DeleteObject(key));
+            if (batch.size() >= 1000) {
+                executeRemoveBatch(batch);
+                batch.clear();
+            }
+        }
+        if (!batch.isEmpty()) {
+            executeRemoveBatch(batch);
+        }
+    }
+
+    private void executeRemoveBatch(java.util.List<DeleteObject> objects) {
+        try {
+            Iterable<Result<DeleteError>> results = client.removeObjects(
+                    RemoveObjectsArgs.builder().bucket(bucket).objects(objects).build()
+            );
+            for (Result<DeleteError> result : results) {
+                DeleteError err = result.get();
+                if (err != null && !"NoSuchKey".equals(err.code())) {
+                    log.warn("Failed to batch-delete S3 object {}: {}", err.objectName(), err.message());
+                }
+            }
+        } catch (Exception ex) {
+            log.warn("Failed to batch-delete S3 objects: {}", ex.getMessage());
         }
     }
 

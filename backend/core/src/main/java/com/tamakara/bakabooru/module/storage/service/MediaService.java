@@ -111,6 +111,20 @@ public class MediaService {
         objectStorage.delete(thumbnailKey(hash));
     }
 
+    public void deleteImageFilesBatch(java.util.Collection<String> hashes) {
+        if (hashes == null || hashes.isEmpty()) {
+            return;
+        }
+        java.util.List<String> keys = new java.util.ArrayList<>(hashes.size() * 2);
+        for (String hash : hashes) {
+            if (hash != null && !hash.isBlank()) {
+                keys.add(originalKey(hash));
+                keys.add(thumbnailKey(hash));
+            }
+        }
+        objectStorage.deleteBatch(keys);
+    }
+
     public String sha256(Path file) throws IOException {
         try (InputStream in = Files.newInputStream(file)) {
             MessageDigest md = MessageDigest.getInstance("SHA-256");

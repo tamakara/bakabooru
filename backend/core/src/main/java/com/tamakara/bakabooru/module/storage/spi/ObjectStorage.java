@@ -25,6 +25,15 @@ public interface ObjectStorage {
 
     void delete(String key);
 
+    default void deleteBatch(java.util.Collection<String> keys) {
+        if (keys == null || keys.isEmpty()) {
+            return;
+        }
+        for (String key : keys) {
+            delete(key);
+        }
+    }
+
     record StoredObject(InputStream stream, long size, String contentType) implements AutoCloseable {
         @Override
         public void close() throws IOException {

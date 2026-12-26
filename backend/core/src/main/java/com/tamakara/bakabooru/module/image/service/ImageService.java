@@ -8,8 +8,12 @@ import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.storage.service.MediaService;
 import com.tamakara.bakabooru.module.storage.spi.ObjectStorage;
 import lombok.RequiredArgsConstructor;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionSynchronization;
+import org.springframework.transaction.support.TransactionSynchronizationManager;
 import org.springframework.util.StringUtils;
 
 import java.io.IOException;
@@ -28,6 +32,7 @@ public class ImageService {
     private final ImageMapper imageMapper;
     private final TagService tagService;
     private final MediaService mediaService;
+    private final NamedParameterJdbcTemplate jdbcTemplate;
 
     @Transactional
     public ImageDto getImage(Long id) {
@@ -74,8 +79,11 @@ public class ImageService {
     public void deleteImage(Long id) {
         Image image = findOrThrow(id);
         String hash = image.getHash();
-        imageRepository.delete(image);
-        mediaService.deleteImageFiles(hash);
+        jdbcTemplate.update(
+                "DELETE FROM images WHERE id = :id",
+                new MapSqlParameterSource("id", id)
+        );
+        deleteFilesAfterCommit(List.of(hash));
     }
 
     @Transactional
@@ -83,10 +91,36 @@ public class ImageService {
         if (ids == null || ids.isEmpty()) {
             return;
         }
-        List<Image> images = imageRepository.findAllById(ids);
-        List<String> hashes = images.stream().map(Image::getHash).toList();
-        imageRepository.deleteAll(images);
-        hashes.forEach(mediaService::deleteImageFiles);
+        MapSqlParameterSource params = new MapSqlParameterSource("ids", ids);
+        List<String> hashes = jdbcTemplate.queryForList(
+                "SELECT hash FROM images WHERE id IN (:ids)",
+                params,
+                String.class
+        );
+        if (hashes.isEmpty()) {
+            return;
+        }
+        jdbcTemplate.update("DELETE FROM images WHERE id IN (:ids)", params);
+        deleteFilesAfterCommit(hashes);
+    }
+
+    private void deleteFilesAfterCommit(List<String> hashes) {
+        if (hashes == null || hashes.isEmpty()) {
+            return;
+        }
+        Runnable cleanup = () -> Thread.ofVirtual()
+                .name("s3-delete-cleanup")
+                .start(() -> mediaService.deleteImageFilesBatch(hashes));
+        if (TransactionSynchronizationManager.isSynchronizationActive()) {
+            TransactionSynchronizationManager.registerSynchronization(new TransactionSynchronization() {
+                @Override
+                public void afterCommit() {
+                    cleanup.run();
+                }
+            });
+        } else {
+            cleanup.run();
+        }
     }
 
     @Transactional(readOnly = true)
