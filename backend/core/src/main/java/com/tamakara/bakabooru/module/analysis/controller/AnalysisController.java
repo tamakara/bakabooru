@@ -25,9 +25,27 @@ public class AnalysisController {
     public ModelJobsResponseDto listJobs(
             @RequestParam String modelId,
             @RequestParam(required = false) String status,
-            @RequestParam(required = false, defaultValue = "50") int limit
+            @RequestParam(required = false, defaultValue = "0") int page,
+            @RequestParam(required = false, defaultValue = "50") int size
     ) {
-        return analysisJobService.listJobsByModel(modelId, status, limit);
+        return analysisJobService.listJobsByModel(modelId, status, page, size);
+    }
+
+    @DeleteMapping("/jobs")
+    public Map<String, Object> clearJobs(@RequestParam String modelId) {
+        return Map.of("cleared", analysisJobService.clearModelJobs(modelId));
+    }
+
+    @PostMapping("/pause")
+    public Map<String, Object> pauseModel(@RequestParam String modelId) {
+        boolean paused = analysisJobService.setModelPaused(modelId, true);
+        return Map.of("modelId", modelId, "paused", paused);
+    }
+
+    @PostMapping("/resume")
+    public Map<String, Object> resumeModel(@RequestParam String modelId) {
+        boolean paused = analysisJobService.setModelPaused(modelId, false);
+        return Map.of("modelId", modelId, "paused", paused);
     }
 
     @PostMapping("/jobs/{jobId}/retry")

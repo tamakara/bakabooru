@@ -150,6 +150,24 @@ public class InferenceClient {
                 .body(VectorAnalyzeResponse.class);
     }
 
+    public BatchTagAnalyzeResponse analyzeTagsBatch(List<ImagePayload> payloads, String modelId, double threshold) {
+        return analysisClient.post()
+                .uri("/v1/images/tags/batch?model_id={modelId}&threshold={threshold}", modelId, threshold)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(multipartFiles(payloads))
+                .retrieve()
+                .body(BatchTagAnalyzeResponse.class);
+    }
+
+    public BatchVectorAnalyzeResponse analyzeVectorsBatch(List<ImagePayload> payloads, String modelId) {
+        return analysisClient.post()
+                .uri("/v1/images/vectors/batch?model_id={modelId}", modelId)
+                .contentType(MediaType.MULTIPART_FORM_DATA)
+                .body(multipartFiles(payloads))
+                .retrieve()
+                .body(BatchVectorAnalyzeResponse.class);
+    }
+
     private MultiValueMap<String, Object> multipartFile(byte[] bytes, String filename) {
         String safeName = (filename != null && !filename.isBlank()) ? filename : "image.bin";
         ByteArrayResource resource = new ByteArrayResource(bytes) {
@@ -160,6 +178,24 @@ public class InferenceClient {
         };
         MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
         body.add("file", resource);
+        return body;
+    }
+
+    private MultiValueMap<String, Object> multipartFiles(List<ImagePayload> payloads) {
+        MultiValueMap<String, Object> body = new LinkedMultiValueMap<>();
+        for (int i = 0; i < payloads.size(); i++) {
+            ImagePayload payload = payloads.get(i);
+            String safeName = (payload.filename() != null && !payload.filename().isBlank())
+                    ? payload.filename()
+                    : ("image_" + i + ".bin");
+            ByteArrayResource resource = new ByteArrayResource(payload.bytes()) {
+                @Override
+                public String getFilename() {
+                    return safeName;
+                }
+            };
+            body.add("files", resource);
+        }
         return body;
     }
 
@@ -209,5 +245,20 @@ public class InferenceClient {
     }
 
     public record VectorAnalyzeResponse(String model_id, int dimension, List<Double> embedding) {
+    }
+
+    public record ImagePayload(byte[] bytes, String filename) {
+    }
+
+    public record BatchTagItem(List<PredictedTag> tags, String error) {
+    }
+
+    public record BatchTagAnalyzeResponse(String model_id, List<BatchTagItem> items) {
+    }
+
+    public record BatchVectorItem(List<Double> embedding, String error) {
+    }
+
+    public record BatchVectorAnalyzeResponse(String model_id, int dimension, List<BatchVectorItem> items) {
     }
 }

@@ -60,8 +60,16 @@ class BaseEmbeddingAdapter(BaseModelAdapter):
     def encode_image(self, image: Image.Image) -> np.ndarray:
         """Return an L2-normalized 1D float32 embedding vector."""
 
+    def encode_images(self, images: list[Image.Image]) -> list[np.ndarray]:
+        """Return L2-normalized 1D float32 vectors for a batch of images."""
+        return [self.encode_image(img) for img in images]
+
 
 class BaseTaggerAdapter(BaseModelAdapter):
     @abstractmethod
     def predict_tags(self, image: Image.Image, threshold: float = 0.55) -> list[PredictedTag]:
         """Return list of predicted tags with confidence scores and normalized categories."""
+
+    def predict_tags_batch(self, images: list[Image.Image], threshold: float = 0.55) -> list[list[PredictedTag]]:
+        """Return predicted tags for a batch of images."""
+        return [self.predict_tags(img, threshold=threshold) for img in images]

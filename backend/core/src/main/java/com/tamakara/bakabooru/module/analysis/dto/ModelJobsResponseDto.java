@@ -5,6 +5,10 @@ import java.util.List;
 
 public record ModelJobsResponseDto(
         String modelId,
+        boolean paused,
+        int page,
+        int size,
+        long totalElements,
         long pendingCount,
         long runningCount,
         long succeededCount,

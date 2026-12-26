@@ -8,6 +8,7 @@ import org.springframework.data.jpa.repository.Query;
 import org.springframework.data.repository.query.Param;
 
 import java.time.Instant;
+import java.util.Collection;
 import java.util.List;
 import java.util.Optional;
 
@@ -43,7 +44,8 @@ public interface AnalysisJobRepository extends JpaRepository<AnalysisJob, Long> 
                 WHEN com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus.FAILED THEN 2
                 ELSE 3
               END ASC,
-              j.updatedAt DESC
+              j.updatedAt DESC,
+              j.id DESC
             """)
     List<AnalysisJob> findRecentByModelId(
             @Param("modelId") String modelId,
@@ -60,15 +62,55 @@ public interface AnalysisJobRepository extends JpaRepository<AnalysisJob, Long> 
     Optional<AnalysisJob> findFirstByImageIdOrderByUpdatedAtDesc(Long imageId);
 
     @Query(value = """
-            SELECT *
-            FROM analysis_jobs
-            WHERE (status = 'PENDING' AND next_retry_at <= :now)
-               OR (status = 'RUNNING' AND locked_until < :now)
-            ORDER BY next_retry_at ASC, created_at ASC
-            LIMIT 1
-            FOR UPDATE SKIP LOCKED
+            WITH head AS (
+                SELECT capability, model_id
+                FROM analysis_jobs
+                WHERE (status = 'PENDING' AND next_retry_at <= :now)
+                   OR (status = 'RUNNING' AND locked_until < :now)
+                ORDER BY next_retry_at ASC, created_at ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            SELECT j.*
+            FROM analysis_jobs j
+            JOIN head h ON j.capability = h.capability AND j.model_id = h.model_id
+            WHERE (j.status = 'PENDING' AND j.next_retry_at <= :now)
+               OR (j.status = 'RUNNING' AND j.locked_until < :now)
+            ORDER BY j.next_retry_at ASC, j.created_at ASC
+            LIMIT :limit
+            FOR UPDATE OF j SKIP LOCKED
             """, nativeQuery = true)
-    Optional<AnalysisJob> findNextClaimable(@Param("now") Instant now);
+    List<AnalysisJob> findNextClaimableBatch(
+            @Param("now") Instant now,
+            @Param("limit") int limit
+    );
+
+    @Query(value = """
+            WITH head AS (
+                SELECT capability, model_id
+                FROM analysis_jobs
+                WHERE ((status = 'PENDING' AND next_retry_at <= :now)
+                    OR (status = 'RUNNING' AND locked_until < :now))
+                  AND model_id NOT IN (:excludedModels)
+                ORDER BY next_retry_at ASC, created_at ASC
+                LIMIT 1
+                FOR UPDATE SKIP LOCKED
+            )
+            SELECT j.*
+            FROM analysis_jobs j
+            JOIN head h ON j.capability = h.capability AND j.model_id = h.model_id
+            WHERE ((j.status = 'PENDING' AND j.next_retry_at <= :now)
+                OR (j.status = 'RUNNING' AND j.locked_until < :now))
+              AND j.model_id NOT IN (:excludedModels)
+            ORDER BY j.next_retry_at ASC, j.created_at ASC
+            LIMIT :limit
+            FOR UPDATE OF j SKIP LOCKED
+            """, nativeQuery = true)
+    List<AnalysisJob> findNextClaimableBatchExcluding(
+            @Param("now") Instant now,
+            @Param("excludedModels") Collection<String> excludedModels,
+            @Param("limit") int limit
+    );
 
     @Modifying
     @Query("""

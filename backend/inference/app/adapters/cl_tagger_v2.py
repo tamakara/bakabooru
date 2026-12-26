@@ -43,7 +43,7 @@ class ClTaggerV2Adapter(BaseTaggerAdapter):
             len(self._idx_to_tag),
         )
 
-    def _preprocess(self, image: Image.Image) -> np.ndarray:
+    def _preprocess_single(self, image: Image.Image) -> np.ndarray:
         if image.mode != "RGB":
             if image.mode == "RGBA":
                 bg = Image.new("RGB", image.size, (255, 255, 255))
@@ -54,19 +54,9 @@ class ClTaggerV2Adapter(BaseTaggerAdapter):
 
         resized = image.resize((self._img_size, self._img_size), Image.Resampling.BICUBIC)
         arr = (np.asarray(resized, dtype=np.float32) / 255.0 - 0.5) / 0.5
-        return arr.transpose(2, 0, 1)[None, :, :, :]
+        return arr.transpose(2, 0, 1)
 
-    @staticmethod
-    def _normalize_tag(raw_name: str, raw_category: str) -> tuple[str, str]:
-        category = (raw_category or "general").strip().lower()
-        name = raw_name.strip().replace(" ", "_")
-        if category == "rating" and not name.startswith("rating_"):
-            name = f"rating_{name}"
-        return name, category
-
-    def predict_tags(self, image: Image.Image, threshold: float = 0.55) -> list[PredictedTag]:
-        pixel_values = self._preprocess(image)
-        logits = self._session.run([self._output_name], {self._input_name: pixel_values})[0][0]
+    def _decode_logits(self, logits: np.ndarray, threshold: float) -> list[PredictedTag]:
         probs = 1.0 / (1.0 + np.exp(-np.clip(logits, -88.0, 88.0)))
 
         indices = np.where(probs >= threshold)[0]
@@ -89,6 +79,34 @@ class ClTaggerV2Adapter(BaseTaggerAdapter):
                 seen.add(norm_name)
                 results.append(PredictedTag(name=norm_name, score=float(probs[idx]), category=norm_cat))
         return results
+
+    @staticmethod
+    def _normalize_tag(raw_name: str, raw_category: str) -> tuple[str, str]:
+        category = (raw_category or "general").strip().lower()
+        name = raw_name.strip().replace(" ", "_")
+        if category == "rating" and not name.startswith("rating_"):
+            name = f"rating_{name}"
+        return name, category
+
+    def predict_tags(self, image: Image.Image, threshold: float = 0.55) -> list[PredictedTag]:
+        return self.predict_tags_batch([image], threshold=threshold)[0]
+
+    def predict_tags_batch(self, images: list[Image.Image], threshold: float = 0.55) -> list[list[PredictedTag]]:
+        if not images:
+            return []
+        batch_pixels = np.stack([self._preprocess_single(img) for img in images], axis=0)
+        try:
+            batch_logits = self._session.run([self._output_name], {self._input_name: batch_pixels})[0]
+            return [self._decode_logits(batch_logits[i], threshold) for i in range(len(images))]
+        except Exception as exc:
+            if len(images) == 1:
+                raise
+            logger.warning("Batch tagger inference failed for %s (%s), falling back to single-item", self.spec.id, exc)
+            out: list[list[PredictedTag]] = []
+            for i in range(len(images)):
+                logits = self._session.run([self._output_name], {self._input_name: batch_pixels[i : i + 1]})[0][0]
+                out.append(self._decode_logits(logits, threshold))
+            return out
 
     def close(self) -> None:
         self._session = None

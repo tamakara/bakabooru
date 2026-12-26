@@ -13,9 +13,10 @@ import {
   NSpace,
   NTag,
   NText,
+  NVirtualList,
   useMessage,
 } from 'naive-ui'
-import { ArrowSync24Regular } from '@vicons/fluent'
+import { ArrowSync24Regular, Delete24Regular, Pause24Regular, Play24Regular } from '@vicons/fluent'
 import type { ModelCardDto } from '../../api/models'
 import { analysisApi, type ModelJobItem } from '../../api/analysis'
 import { extractErrorMessage } from '../../api/client'
@@ -40,6 +41,21 @@ const queryClient = useQueryClient()
 
 const selectedModelId = ref<string | null>(null)
 const jobStatusFilter = ref<'ALL' | 'RUNNING' | 'PENDING' | 'FAILED' | 'COMPLETED'>('ALL')
+const JOB_BATCH_SIZE = 100
+const extraJobs = ref<ModelJobItem[]>([])
+const nextBatchPage = ref(1)
+const loadingMore = ref(false)
+const exhausted = ref(false)
+
+function resetExtraJobs() {
+  extraJobs.value = []
+  nextBatchPage.value = 1
+  exhausted.value = false
+}
+
+watch([selectedModelId, jobStatusFilter], () => {
+  resetExtraJobs()
+})
 
 const jobFilterTabs = computed(() => [
   { value: 'ALL' as const, label: '全部', count: totalJobCount.value },
@@ -90,15 +106,71 @@ const missingCount = computed(() => {
 
 const { data: jobData } = useQuery({
   queryKey: ['model-jobs', selectedModelId, jobStatusFilter],
-  queryFn: () => analysisApi.listJobs(selectedModelId.value!, jobStatusFilter.value, 50),
+  queryFn: () => analysisApi.listJobs(selectedModelId.value!, jobStatusFilter.value, 0, JOB_BATCH_SIZE),
   enabled: computed(() => Boolean(selectedModelId.value)),
   refetchInterval: (query) => {
     const d = query.state.data
+    if (d?.paused && (d?.runningCount ?? 0) === 0) return 5000
     const active = (d?.runningCount ?? 0) + (d?.pendingCount ?? 0)
     return active > 0 || selectedModel.value?.computing ? 1500 : 5000
   },
   retry: 1,
 })
+
+const isPaused = computed(() => Boolean(jobData.value?.paused))
+
+const visibleJobs = computed<ModelJobItem[]>(() => {
+  const head = jobData.value?.jobs ?? []
+  if (!extraJobs.value.length) return head
+  const seen = new Set(head.map((item) => item.id))
+  const merged = [...head]
+  for (const item of extraJobs.value) {
+    if (!seen.has(item.id)) {
+      seen.add(item.id)
+      merged.push(item)
+    }
+  }
+  return merged
+})
+
+const hasMoreJobs = computed(() => {
+  if (exhausted.value) return false
+  const total = jobData.value?.totalElements ?? 0
+  return visibleJobs.value.length < total
+})
+
+async function loadMoreJobs() {
+  if (loadingMore.value || !hasMoreJobs.value || !selectedModelId.value) return
+  const targetModel = selectedModelId.value
+  const targetFilter = jobStatusFilter.value
+  const targetPage = nextBatchPage.value
+  loadingMore.value = true
+  try {
+    const res = await analysisApi.listJobs(targetModel, targetFilter, targetPage, JOB_BATCH_SIZE)
+    if (selectedModelId.value !== targetModel || jobStatusFilter.value !== targetFilter) {
+      return
+    }
+    if (!res.jobs.length) {
+      exhausted.value = true
+      return
+    }
+    extraJobs.value = [...extraJobs.value, ...res.jobs]
+    nextBatchPage.value = targetPage + 1
+    if (res.jobs.length < JOB_BATCH_SIZE) {
+      exhausted.value = true
+    }
+  } finally {
+    loadingMore.value = false
+  }
+}
+
+function handleVirtualScroll(e: Event) {
+  const el = e.target as HTMLElement | null
+  if (!el || loadingMore.value || !hasMoreJobs.value) return
+  if (el.scrollHeight - el.scrollTop - el.clientHeight < 180) {
+    void loadMoreJobs()
+  }
+}
 
 const totalJobCount = computed(() => {
   const d = jobData.value
@@ -153,14 +225,28 @@ const retryFailedMutation = useMutation({
   onError: (err) => message.error(extractErrorMessage(err, '重试失败任务异常')),
 })
 
-const clearFailedMutation = useMutation({
-  mutationFn: () => analysisApi.clearFailed(selectedModel.value?.id),
+const clearJobsMutation = useMutation({
+  mutationFn: () => analysisApi.clearJobs(selectedModel.value!.id),
+  onSuccess: async (res) => {
+    resetExtraJobs()
+    await queryClient.invalidateQueries({ queryKey: ['models-overview'] })
+    await queryClient.invalidateQueries({ queryKey: ['model-jobs'] })
+    message.success(`已清空 ${res.cleared} 条任务记录`)
+  },
+  onError: (err) => message.error(extractErrorMessage(err, '清空任务列表异常')),
+})
+
+const togglePauseMutation = useMutation({
+  mutationFn: () =>
+    isPaused.value
+      ? analysisApi.resumeModel(selectedModel.value!.id)
+      : analysisApi.pauseModel(selectedModel.value!.id),
   onSuccess: async (res) => {
     await queryClient.invalidateQueries({ queryKey: ['models-overview'] })
     await queryClient.invalidateQueries({ queryKey: ['model-jobs'] })
-    message.success(`已清空 ${res.cleared} 条失败记录`)
+    message.info(res.paused ? '已暂停该模型的后台计算队列' : '已恢复该模型的后台计算队列')
   },
-  onError: (err) => message.error(extractErrorMessage(err, '清空失败记录异常')),
+  onError: (err) => message.error(extractErrorMessage(err, '切换暂停状态失败')),
 })
 
 const retryingJobId = ref<number | null>(null)
@@ -450,33 +536,62 @@ function jobStatusTag(status: ModelJobItem['status']): { label: string; type: 'd
         <div class="flex flex-wrap items-center justify-between gap-2">
           <div class="flex items-center gap-2">
             <span class="text-xs font-semibold">计算任务进度</span>
-            <n-tag size="tiny" :bordered="false" :type="activeJobCount > 0 ? 'info' : 'default'">
+            <n-tag v-if="isPaused" size="tiny" :bordered="false" type="warning">
+              {{ activeJobCount > 0 ? `已暂停 · 剩余 ${activeJobCount}` : '已暂停' }}
+            </n-tag>
+            <n-tag v-else size="tiny" :bordered="false" :type="activeJobCount > 0 ? 'info' : 'default'">
               {{ activeJobCount > 0 ? `处理中 · 剩余 ${activeJobCount}` : '队列空闲' }}
             </n-tag>
           </div>
 
-          <n-space size="small">
+          <div class="flex flex-wrap items-center gap-1.5">
             <n-button
-              v-if="(jobData?.failedCount ?? 0) > 0"
+              size="tiny"
+              :type="isPaused ? 'primary' : 'warning'"
+              :secondary="!isPaused"
+              :loading="togglePauseMutation.isPending.value"
+              @click="togglePauseMutation.mutate()"
+            >
+              <template #icon>
+                <n-icon>
+                  <Play24Regular v-if="isPaused" />
+                  <Pause24Regular v-else />
+                </n-icon>
+              </template>
+              {{ isPaused ? '恢复计算' : '暂停计算' }}
+            </n-button>
+
+            <n-button
               size="tiny"
               type="warning"
               secondary
+              :disabled="(jobData?.failedCount ?? 0) === 0"
               :loading="retryFailedMutation.isPending.value"
               @click="retryFailedMutation.mutate()"
             >
               <template #icon><n-icon><ArrowSync24Regular /></n-icon></template>
-              重试失败 ({{ jobData?.failedCount }})
+              失败重试{{ (jobData?.failedCount ?? 0) > 0 ? ` (${jobData?.failedCount})` : '' }}
             </n-button>
-            <n-button
-              v-if="(jobData?.failedCount ?? 0) > 0"
-              size="tiny"
-              quaternary
-              :loading="clearFailedMutation.isPending.value"
-              @click="clearFailedMutation.mutate()"
+
+            <n-popconfirm
+              :disabled="totalJobCount === 0 || clearJobsMutation.isPending.value"
+              @positive-click="clearJobsMutation.mutate()"
             >
-              清空失败
-            </n-button>
-          </n-space>
+              <template #trigger>
+                <n-button
+                  size="tiny"
+                  quaternary
+                  type="error"
+                  :disabled="totalJobCount === 0"
+                  :loading="clearJobsMutation.isPending.value"
+                >
+                  <template #icon><n-icon><Delete24Regular /></n-icon></template>
+                  清空列表
+                </n-button>
+              </template>
+              将清空该模型下全部排队中、已完成与失败的任务记录（正在计算中的当前图片将在完成后停止）。
+            </n-popconfirm>
+          </div>
         </div>
 
         <!-- 整体计算进度条 -->
@@ -513,54 +628,74 @@ function jobStatusTag(status: ModelJobItem['status']): { label: string; type: 'd
           </div>
         </div>
 
-        <!-- 任务明细滚动列表 -->
+        <!-- 任务明细虚拟滚动列表 -->
         <div
-          v-if="jobData?.jobs?.length"
-          class="max-h-72 overflow-y-auto rounded-md border border-gray-200 dark:border-neutral-800 divide-y divide-gray-200 dark:divide-neutral-800"
+          v-if="visibleJobs.length"
+          class="rounded-md border border-gray-200 dark:border-neutral-800 overflow-hidden"
         >
-          <div
-            v-for="job in jobData.jobs"
-            :key="job.id"
-            class="px-3 py-2 flex items-center justify-between gap-3 text-xs"
+          <n-virtual-list
+            style="max-height: 288px"
+            :item-size="48"
+            item-resizable
+            :items="visibleJobs"
+            key-field="id"
+            @scroll="handleVirtualScroll"
           >
-            <div class="flex items-center gap-2.5 min-w-0 flex-1">
-              <img
-                :src="job.thumbnailUrl"
-                :alt="job.imageTitle"
-                class="h-7 w-7 rounded-sm object-cover shrink-0 bg-gray-200 dark:bg-neutral-800"
-                loading="lazy"
-              />
-              <div class="min-w-0 flex-1">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <n-tag size="tiny" :bordered="false" :type="jobStatusTag(job.status).type" class="shrink-0">
-                    {{ jobStatusTag(job.status).label }}
-                  </n-tag>
-                  <span class="font-medium truncate">{{ job.imageTitle }}</span>
-                  <span v-if="job.attempts > 1" class="text-[11px] text-gray-400 shrink-0 tabular-nums">
-                    第 {{ job.attempts }} 次
-                  </span>
+            <template #default="{ item: job }">
+              <div
+                class="px-3 py-2 flex items-center justify-between gap-3 text-xs border-b border-gray-200/80 dark:border-neutral-800 last:border-b-0"
+              >
+                <div class="flex items-center gap-2.5 min-w-0 flex-1">
+                  <img
+                    :src="job.thumbnailUrl"
+                    :alt="job.imageTitle"
+                    class="h-7 w-7 rounded-sm object-cover shrink-0 bg-gray-200 dark:bg-neutral-800"
+                    loading="lazy"
+                  />
+                  <div class="min-w-0 flex-1">
+                    <div class="flex items-center gap-1.5 min-w-0">
+                      <n-tag size="tiny" :bordered="false" :type="jobStatusTag(job.status).type" class="shrink-0">
+                        {{ jobStatusTag(job.status).label }}
+                      </n-tag>
+                      <span class="font-medium truncate">{{ job.imageTitle }}</span>
+                      <span v-if="job.attempts > 1" class="text-[11px] text-gray-400 shrink-0 tabular-nums">
+                        第 {{ job.attempts }} 次
+                      </span>
+                    </div>
+                    <div v-if="job.errorMessage" class="text-[11px] text-red-500 truncate mt-0.5">
+                      {{ job.errorMessage }}
+                    </div>
+                  </div>
                 </div>
-                <div v-if="job.errorMessage" class="text-[11px] text-red-500 truncate mt-0.5">
-                  {{ job.errorMessage }}
+
+                <div class="flex items-center gap-2 shrink-0">
+                  <span class="text-[11px] text-gray-400 tabular-nums hidden sm:inline">
+                    {{ formatTime(job.updatedAt) }}
+                  </span>
+                  <n-button
+                    v-if="job.status === 'FAILED'"
+                    size="tiny"
+                    type="warning"
+                    secondary
+                    :loading="retryingJobId === job.id"
+                    @click="handleRetrySingleJob(job)"
+                  >
+                    重试
+                  </n-button>
                 </div>
               </div>
-            </div>
+            </template>
+          </n-virtual-list>
 
-            <div class="flex items-center gap-2 shrink-0">
-              <span class="text-[11px] text-gray-400 tabular-nums hidden sm:inline">
-                {{ formatTime(job.updatedAt) }}
-              </span>
-              <n-button
-                v-if="job.status === 'FAILED'"
-                size="tiny"
-                type="warning"
-                secondary
-                :loading="retryingJobId === job.id"
-                @click="handleRetrySingleJob(job)"
-              >
-                重试
-              </n-button>
-            </div>
+          <div
+            v-if="loadingMore || hasMoreJobs"
+            class="px-3 py-1.5 text-center text-[11px] text-gray-400 dark:text-neutral-500 border-t border-gray-200/80 dark:border-neutral-800 tabular-nums"
+          >
+            {{
+              loadingMore
+                ? '正在加载更多...'
+                : `已加载 ${visibleJobs.length.toLocaleString()} / ${(jobData?.totalElements ?? 0).toLocaleString()} 条，向下滚动继续加载`
+            }}
           </div>
         </div>
 

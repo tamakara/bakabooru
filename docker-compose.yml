@@ -67,7 +67,8 @@ services:
       S3_BUCKET: ${S3_BUCKET:-assets}
       S3_REGION: ${S3_REGION:-}
       INFERENCE_URL: http://inference:8000
-      ANALYSIS_WORKER_THREADS: ${ANALYSIS_WORKER_THREADS:-2}
+      ANALYSIS_WORKER_THREADS: ${ANALYSIS_WORKER_THREADS:-4}
+      ANALYSIS_BATCH_SIZE: ${ANALYSIS_BATCH_SIZE:-16}
     healthcheck:
       test:
         [

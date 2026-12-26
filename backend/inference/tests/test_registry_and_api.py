@@ -210,3 +210,61 @@ def test_cl_tagger_v2_preprocessing_normalization_and_api(tmp_path: Path, monkey
     assert len(body["tags"]) == 3
     assert body["tags"][1]["name"] == "hatsune_miku"
     assert body["tags"][1]["category"] == "character"
+
+
+def test_batch_vector_and_tag_endpoints_isolate_corrupted_images(tmp_path: Path, monkeypatch):
+    from app.adapters.base import BaseTaggerAdapter, PredictedTag
+
+    emb_spec = MODEL_CATALOG["siglip2-base-patch16-224"]
+    tag_spec = MODEL_CATALOG["cl-tagger-v2"]
+
+    class FakeTagger(BaseTaggerAdapter):
+        def predict_tags(self, image, threshold: float = 0.55):
+            return [PredictedTag(name="1girl", score=0.95, category="general")]
+
+        def close(self) -> None:
+            pass
+
+    monkeypatch.setattr(registry, "get_embedding_adapter", lambda mid: FakeEmbeddingAdapter(emb_spec, tmp_path, ["CPUExecutionProvider"]))
+    monkeypatch.setattr(registry, "get_tagger_adapter", lambda mid: FakeTagger(tag_spec, tmp_path, ["CPUExecutionProvider"]))
+    registry._ready = True
+    registry._device = "cpu"
+
+    buf = BytesIO()
+    Image.new("RGB", (32, 32), color=(50, 100, 150)).save(buf, format="PNG")
+    good_bytes = buf.getvalue()
+
+    client = TestClient(app)
+
+    vec_resp = client.post(
+        "/v1/images/vectors/batch",
+        params={"model_id": "siglip2-base-patch16-224"},
+        files=[
+            ("files", ("ok1.png", good_bytes, "image/png")),
+            ("files", ("bad.png", b"not-an-image", "image/png")),
+            ("files", ("ok2.png", good_bytes, "image/png")),
+        ],
+    )
+    assert vec_resp.status_code == 200
+    vbody = vec_resp.json()
+    assert vbody["dimension"] == 768
+    assert len(vbody["items"]) == 3
+    assert len(vbody["items"][0]["embedding"]) == 768
+    assert vbody["items"][1]["embedding"] is None
+    assert vbody["items"][1]["error"] is not None
+    assert len(vbody["items"][2]["embedding"]) == 768
+
+    tag_resp = client.post(
+        "/v1/images/tags/batch",
+        params={"model_id": "cl-tagger-v2", "threshold": 0.55},
+        files=[
+            ("files", ("ok1.png", good_bytes, "image/png")),
+            ("files", ("bad.png", b"broken", "image/png")),
+        ],
+    )
+    assert tag_resp.status_code == 200
+    tbody = tag_resp.json()
+    assert len(tbody["items"]) == 2
+    assert tbody["items"][0]["tags"][0]["name"] == "1girl"
+    assert tbody["items"][1]["tags"] is None
+    assert tbody["items"][1]["error"] is not None

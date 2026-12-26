@@ -13,6 +13,18 @@ from app.adapters.base import BaseEmbeddingAdapter, ModelSpec
 logger = logging.getLogger(__name__)
 
 
+def _l2_normalize_batch(mat: np.ndarray) -> list[np.ndarray]:
+    arr = np.asarray(mat, dtype=np.float32)
+    if arr.ndim == 3:
+        arr = arr.mean(axis=1)
+    if arr.ndim == 1:
+        arr = arr[None, :]
+    norms = np.linalg.norm(arr, axis=1, keepdims=True)
+    norms = np.where(norms > 0.0, norms, 1.0)
+    normalized = arr / norms
+    return [normalized[i] for i in range(normalized.shape[0])]
+
+
 def _l2_normalize(vec: np.ndarray) -> np.ndarray:
     arr = np.asarray(vec, dtype=np.float32)
     if arr.ndim == 3:
@@ -95,13 +107,30 @@ class DualEncoderOnnxAdapter(BaseEmbeddingAdapter):
         return _l2_normalize(raw)
 
     def encode_image(self, image: Image.Image) -> np.ndarray:
-        rgb = image.convert("RGB") if image.mode != "RGB" else image
-        processed = self._image_processor(images=rgb, return_tensors="np")
+        return self.encode_images([image])[0]
+
+    def encode_images(self, images: list[Image.Image]) -> list[np.ndarray]:
+        if not images:
+            return []
+        rgb_list = [img.convert("RGB") if img.mode != "RGB" else img for img in images]
+        processed = self._image_processor(images=rgb_list, return_tensors="np")
         pixel_values = processed["pixel_values"].astype(np.float32)
         input_name = "pixel_values" if "pixel_values" in self._vision_input_names else next(iter(self._vision_input_names))
-        outputs = self._vision_session.run(None, {input_name: pixel_values})
-        raw = _select_embedding_output(outputs, self._vision_output_names, ("image_embeds", "pooler_output"))
-        return _l2_normalize(raw)
+        try:
+            outputs = self._vision_session.run(None, {input_name: pixel_values})
+            raw = _select_embedding_output(outputs, self._vision_output_names, ("image_embeds", "pooler_output"))
+            return _l2_normalize_batch(raw)
+        except Exception as exc:
+            if len(rgb_list) == 1:
+                raise
+            logger.warning("Batch vision inference failed for %s (%s), falling back to single-item", self.spec.id, exc)
+            results: list[np.ndarray] = []
+            for single in rgb_list:
+                single_px = self._image_processor(images=single, return_tensors="np")["pixel_values"].astype(np.float32)
+                outputs = self._vision_session.run(None, {input_name: single_px})
+                raw = _select_embedding_output(outputs, self._vision_output_names, ("image_embeds", "pooler_output"))
+                results.append(_l2_normalize(raw))
+            return results
 
     def close(self) -> None:
         self._text_session = None

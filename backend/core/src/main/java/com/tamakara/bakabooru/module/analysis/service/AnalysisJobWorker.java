@@ -25,10 +25,7 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.ExecutorService;
-import java.util.concurrent.Executors;
-import java.util.concurrent.Semaphore;
-import java.util.stream.Collectors;
+import java.util.concurrent.*;
 
 @Slf4j
 @Component
@@ -48,21 +45,24 @@ public class AnalysisJobWorker {
     private final String workerId = UUID.randomUUID().toString();
     private ExecutorService executor;
     private Semaphore slots;
+    private volatile boolean shuttingDown = false;
 
     @PostConstruct
     void initPool() {
         int threads = Math.max(1, properties.getWorkerThreads());
+        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 64));
         this.executor = Executors.newFixedThreadPool(threads, r -> {
             Thread t = new Thread(r, "analysis-worker-" + workerId.substring(0, 6));
             t.setDaemon(true);
             return t;
         });
         this.slots = new Semaphore(threads);
-        log.info("AnalysisJobWorker started with {} concurrent worker threads", threads);
+        log.info("AnalysisJobWorker started with {} worker threads, batchSize={}", threads, batchSize);
     }
 
     @PreDestroy
     void shutdownPool() {
+        shuttingDown = true;
         if (executor != null) {
             executor.shutdownNow();
         }
@@ -73,27 +73,39 @@ public class AnalysisJobWorker {
             initialDelayString = "${app.analysis.initial-delay-ms:2000}"
     )
     public void dispatchAvailableJobs() {
-        while (slots.tryAcquire()) {
-            Long jobId;
+        if (shuttingDown) {
+            return;
+        }
+        while (!shuttingDown && slots.tryAcquire()) {
+            List<Long> jobIds;
             try {
-                jobId = claimNextJob();
+                jobIds = claimNextBatch();
             } catch (Exception ex) {
                 slots.release();
-                log.warn("Failed to claim analysis job: {}", ex.getMessage());
+                log.warn("Failed to claim analysis job batch: {}", ex.getMessage());
                 return;
             }
-            if (jobId == null) {
+            if (jobIds == null || jobIds.isEmpty()) {
                 slots.release();
                 return;
             }
-            final Long claimedId = jobId;
-            executor.submit(() -> {
-                try {
-                    executeJob(claimedId);
-                } finally {
-                    slots.release();
-                }
-            });
+            final List<Long> claimedIds = jobIds;
+            try {
+                executor.submit(() -> {
+                    try {
+                        executeBatch(claimedIds);
+                    } finally {
+                        slots.release();
+                        if (!shuttingDown) {
+                            // Immediately pipeline next batch without waiting for the 1s poll timer.
+                            dispatchAvailableJobs();
+                        }
+                    }
+                });
+            } catch (RejectedExecutionException ex) {
+                slots.release();
+                return;
+            }
         }
     }
 
@@ -108,60 +120,172 @@ public class AnalysisJobWorker {
         ));
     }
 
-    private Long claimNextJob() {
-        return transactionTemplate.execute(status -> jobRepository.findNextClaimable(Instant.now()).map(job -> {
+    private List<Long> claimNextBatch() {
+        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 64));
+        return transactionTemplate.execute(status -> {
+            Set<String> pausedModels = settingService.getPausedModels();
             Instant now = Instant.now();
-            job.setStatus(AnalysisJobStatus.RUNNING);
-            job.setAttempts(job.getAttempts() + 1);
-            job.setLockedBy(workerId);
-            job.setLockedUntil(now.plus(properties.getLockDuration()));
-            job.setUpdatedAt(now);
-            jobRepository.saveAndFlush(job);
-
-            Image image = job.getImage();
-            image.setStatus("ANALYZING");
-            image.setAnalysisError(null);
-            if ("VECTORS".equals(job.getCapability())) {
-                image.getEmbeddings().stream()
-                        .filter(e -> job.getModelId().equals(e.getModelId()))
-                        .forEach(e -> e.setStatus("PROCESSING"));
+            List<AnalysisJob> jobs = pausedModels.isEmpty()
+                    ? jobRepository.findNextClaimableBatch(now, batchSize)
+                    : jobRepository.findNextClaimableBatchExcluding(now, pausedModels, batchSize);
+            if (jobs.isEmpty()) {
+                return List.of();
             }
-            imageRepository.save(image);
-            return job.getId();
-        }).orElse(null));
+            List<Long> ids = new ArrayList<>(jobs.size());
+            List<Image> dirtyImages = new ArrayList<>(jobs.size());
+            for (AnalysisJob job : jobs) {
+                job.setStatus(AnalysisJobStatus.RUNNING);
+                job.setAttempts(job.getAttempts() + 1);
+                job.setLockedBy(workerId);
+                job.setLockedUntil(now.plus(properties.getLockDuration()));
+                job.setUpdatedAt(now);
+                ids.add(job.getId());
+
+                Image image = job.getImage();
+                image.setStatus("ANALYZING");
+                image.setAnalysisError(null);
+                if ("VECTORS".equals(job.getCapability())) {
+                    image.getEmbeddings().stream()
+                            .filter(e -> job.getModelId().equals(e.getModelId()))
+                            .forEach(e -> e.setStatus("PROCESSING"));
+                }
+                dirtyImages.add(image);
+            }
+            jobRepository.saveAllAndFlush(jobs);
+            imageRepository.saveAll(dirtyImages);
+            return ids;
+        });
     }
 
-    private void executeJob(Long jobId) {
-        try {
-            JobInput input = transactionTemplate.execute(status -> jobRepository.findById(jobId)
-                    .map(job -> new JobInput(job.getImage().getHash(), job.getImage().getFileName(), job.getCapability(), job.getModelId()))
-                    .orElse(null));
-            if (input == null) {
-                return;
+    private void executeBatch(List<Long> jobIds) {
+        List<JobInput> inputs = transactionTemplate.execute(status -> {
+            List<AnalysisJob> found = jobRepository.findAllById(jobIds);
+            Map<Long, AnalysisJob> byId = new HashMap<>(found.size());
+            for (AnalysisJob j : found) {
+                byId.put(j.getId(), j);
             }
-            if (!mediaService.originalExists(input.hash())) {
-                failPermanently(jobId, "原图对象不存在");
-                return;
+            List<JobInput> ordered = new ArrayList<>(jobIds.size());
+            for (Long id : jobIds) {
+                AnalysisJob job = byId.get(id);
+                if (owns(job)) {
+                    ordered.add(new JobInput(
+                            job.getId(),
+                            job.getImage().getHash(),
+                            job.getImage().getFileName(),
+                            job.getCapability(),
+                            job.getModelId()
+                    ));
+                }
             }
+            return ordered;
+        });
+        if (inputs == null || inputs.isEmpty()) {
+            return;
+        }
 
-            byte[] imageBytes = mediaService.readOriginalBytes(input.hash());
-            if ("TAGS".equals(input.capability())) {
-                double threshold = modelService.defaultThresholdOf(input.modelId());
-                var resp = inferenceClient.analyzeTags(imageBytes, input.fileName(), input.modelId(), threshold);
-                if (resp == null || resp.tags() == null) {
-                    throw new IllegalStateException("推理服务未返回有效标签结果");
-                }
-                transactionTemplate.executeWithoutResult(tx -> completeTagsJob(jobId, resp.tags()));
+        // Concurrently read image bytes from S3/MinIO using virtual threads.
+        List<LoadedImage> loaded = loadImagesConcurrently(inputs);
+        List<LoadedImage> ready = new ArrayList<>(loaded.size());
+        for (LoadedImage item : loaded) {
+            if (item.missing()) {
+                failPermanently(item.input().jobId(), "原图对象不存在");
+            } else if (item.readError() != null) {
+                markRetryOrFailure(item.input().jobId(), item.readError());
             } else {
-                var resp = inferenceClient.analyzeVectors(imageBytes, input.fileName(), input.modelId());
-                if (resp == null || resp.embedding() == null || resp.embedding().isEmpty()) {
-                    throw new IllegalStateException("推理服务未返回有效向量结果");
+                ready.add(item);
+            }
+        }
+        if (ready.isEmpty()) {
+            return;
+        }
+
+        String capability = ready.get(0).input().capability();
+        String modelId = ready.get(0).input().modelId();
+        List<InferenceClient.ImagePayload> payloads = ready.stream()
+                .map(it -> new InferenceClient.ImagePayload(it.bytes(), it.input().fileName()))
+                .toList();
+
+        try {
+            if ("TAGS".equals(capability)) {
+                double threshold = modelService.defaultThresholdOf(modelId);
+                var resp = inferenceClient.analyzeTagsBatch(payloads, modelId, threshold);
+                if (resp == null || resp.items() == null || resp.items().size() != ready.size()) {
+                    throw new IllegalStateException("推理服务未返回有效的批量标签结果");
                 }
-                double[] vec = resp.embedding().stream().mapToDouble(Double::doubleValue).toArray();
-                transactionTemplate.executeWithoutResult(tx -> completeVectorJob(jobId, vec));
+                transactionTemplate.executeWithoutResult(tx -> {
+                    for (int i = 0; i < ready.size(); i++) {
+                        Long jid = ready.get(i).input().jobId();
+                        var item = resp.items().get(i);
+                        if (item.error() != null && !item.error().isBlank()) {
+                            failPermanentlyInTx(jid, item.error());
+                        } else if (item.tags() == null) {
+                            markRetryOrFailureInTx(jid, "推理服务未返回有效标签结果");
+                        } else {
+                            completeTagsJob(jid, item.tags());
+                        }
+                    }
+                });
+            } else {
+                var resp = inferenceClient.analyzeVectorsBatch(payloads, modelId);
+                if (resp == null || resp.items() == null || resp.items().size() != ready.size()) {
+                    throw new IllegalStateException("推理服务未返回有效的批量向量结果");
+                }
+                transactionTemplate.executeWithoutResult(tx -> {
+                    for (int i = 0; i < ready.size(); i++) {
+                        Long jid = ready.get(i).input().jobId();
+                        var item = resp.items().get(i);
+                        if (item.error() != null && !item.error().isBlank()) {
+                            failPermanentlyInTx(jid, item.error());
+                        } else if (item.embedding() == null || item.embedding().isEmpty()) {
+                            markRetryOrFailureInTx(jid, "推理服务未返回有效向量结果");
+                        } else {
+                            double[] vec = item.embedding().stream().mapToDouble(Double::doubleValue).toArray();
+                            completeVectorJob(jid, vec);
+                        }
+                    }
+                });
             }
         } catch (Exception ex) {
-            markRetryOrFailure(jobId, ex);
+            String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
+            log.warn("Analysis batch ({}, size={}) failed: {}", modelId, ready.size(), message);
+            transactionTemplate.executeWithoutResult(tx -> {
+                for (LoadedImage item : ready) {
+                    markRetryOrFailureInTx(item.input().jobId(), message);
+                }
+            });
+        }
+    }
+
+    private List<LoadedImage> loadImagesConcurrently(List<JobInput> inputs) {
+        if (inputs.size() == 1) {
+            return List.of(readSingleImage(inputs.get(0)));
+        }
+        try (ExecutorService ioPool = Executors.newVirtualThreadPerTaskExecutor()) {
+            List<Future<LoadedImage>> futures = new ArrayList<>(inputs.size());
+            for (JobInput input : inputs) {
+                futures.add(ioPool.submit(() -> readSingleImage(input)));
+            }
+            List<LoadedImage> results = new ArrayList<>(inputs.size());
+            for (int i = 0; i < futures.size(); i++) {
+                try {
+                    results.add(futures.get(i).get());
+                } catch (Exception ex) {
+                    results.add(new LoadedImage(inputs.get(i), null, false, ex));
+                }
+            }
+            return results;
+        }
+    }
+
+    private LoadedImage readSingleImage(JobInput input) {
+        try {
+            if (!mediaService.originalExists(input.hash())) {
+                return new LoadedImage(input, null, true, null);
+            }
+            byte[] bytes = mediaService.readOriginalBytes(input.hash());
+            return new LoadedImage(input, bytes, false, null);
+        } catch (Exception ex) {
+            return new LoadedImage(input, null, false, ex);
         }
     }
 
@@ -244,61 +368,65 @@ public class AnalysisJobWorker {
     }
 
     private void failPermanently(Long jobId, String reason) {
-        transactionTemplate.executeWithoutResult(status -> {
-            AnalysisJob job = jobRepository.findById(jobId).orElse(null);
-            if (!owns(job)) {
-                return;
-            }
-            Instant now = Instant.now();
-            job.setStatus(AnalysisJobStatus.FAILED);
-            job.setErrorMessage(reason);
-            job.setLockedBy(null);
-            job.setLockedUntil(null);
-            job.setUpdatedAt(now);
-            job.setCompletedAt(now);
-            jobRepository.save(job);
-            Image image = job.getImage();
-            image.setStatus("ERROR");
-            image.setAnalysisError(reason);
-            imageRepository.save(image);
-        });
+        transactionTemplate.executeWithoutResult(status -> failPermanentlyInTx(jobId, reason));
+    }
+
+    private void failPermanentlyInTx(Long jobId, String reason) {
+        AnalysisJob job = jobRepository.findById(jobId).orElse(null);
+        if (!owns(job)) {
+            return;
+        }
+        Instant now = Instant.now();
+        job.setStatus(AnalysisJobStatus.FAILED);
+        job.setErrorMessage(reason);
+        job.setLockedBy(null);
+        job.setLockedUntil(null);
+        job.setUpdatedAt(now);
+        job.setCompletedAt(now);
+        jobRepository.save(job);
+        Image image = job.getImage();
+        image.setStatus("ERROR");
+        image.setAnalysisError(reason);
+        imageRepository.save(image);
     }
 
     private void markRetryOrFailure(Long jobId, Exception error) {
         String message = error.getMessage() != null ? error.getMessage() : error.getClass().getSimpleName();
         log.warn("Analysis job {} failed: {}", jobId, message);
-        transactionTemplate.executeWithoutResult(status -> {
-            AnalysisJob job = jobRepository.findById(jobId).orElse(null);
-            if (!owns(job)) {
-                return;
-            }
-            Instant now = Instant.now();
-            job.setErrorMessage(message);
-            job.setLockedBy(null);
-            job.setLockedUntil(null);
-            job.setUpdatedAt(now);
+        transactionTemplate.executeWithoutResult(status -> markRetryOrFailureInTx(jobId, message));
+    }
 
-            if (job.getAttempts() >= properties.getMaxAttempts()) {
-                job.setStatus(AnalysisJobStatus.FAILED);
-                job.setCompletedAt(now);
-            } else {
-                job.setStatus(AnalysisJobStatus.PENDING);
-                job.setNextRetryAt(now.plus(retryDelay(job.getAttempts())));
-            }
-            jobRepository.save(job);
+    private void markRetryOrFailureInTx(Long jobId, String message) {
+        AnalysisJob job = jobRepository.findById(jobId).orElse(null);
+        if (!owns(job)) {
+            return;
+        }
+        Instant now = Instant.now();
+        job.setErrorMessage(message);
+        job.setLockedBy(null);
+        job.setLockedUntil(null);
+        job.setUpdatedAt(now);
 
-            Image image = job.getImage();
-            image.setAnalysisError(message);
-            if (job.getStatus() == AnalysisJobStatus.FAILED && "VECTORS".equals(job.getCapability())) {
-                image.getEmbeddings().stream()
-                        .filter(e -> job.getModelId().equals(e.getModelId()))
-                        .forEach(e -> {
-                            e.setStatus("FAILED");
-                            e.setErrorMessage(message);
-                        });
-            }
-            refreshImageStatus(image);
-        });
+        if (job.getAttempts() >= properties.getMaxAttempts()) {
+            job.setStatus(AnalysisJobStatus.FAILED);
+            job.setCompletedAt(now);
+        } else {
+            job.setStatus(AnalysisJobStatus.PENDING);
+            job.setNextRetryAt(now.plus(retryDelay(job.getAttempts())));
+        }
+        jobRepository.save(job);
+
+        Image image = job.getImage();
+        image.setAnalysisError(message);
+        if (job.getStatus() == AnalysisJobStatus.FAILED && "VECTORS".equals(job.getCapability())) {
+            image.getEmbeddings().stream()
+                    .filter(e -> job.getModelId().equals(e.getModelId()))
+                    .forEach(e -> {
+                        e.setStatus("FAILED");
+                        e.setErrorMessage(message);
+                    });
+        }
+        refreshImageStatus(image);
     }
 
     private void refreshImageStatus(Image image) {
@@ -328,6 +456,9 @@ public class AnalysisJobWorker {
         return Duration.ofSeconds(delay);
     }
 
-    private record JobInput(String hash, String fileName, String capability, String modelId) {
+    private record JobInput(Long jobId, String hash, String fileName, String capability, String modelId) {
+    }
+
+    private record LoadedImage(JobInput input, byte[] bytes, boolean missing, Exception readError) {
     }
 }

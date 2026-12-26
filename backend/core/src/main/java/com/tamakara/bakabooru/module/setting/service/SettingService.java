@@ -22,6 +22,7 @@ public class SettingService {
     public static final String ACTIVE_EMBEDDING_ID = "model.active-embedding-id";
     public static final String ACTIVE_TAGGER_ID = "model.active-tagger-id";
     public static final String HF_TOKEN = "model.hf-token";
+    public static final String PAUSED_MODELS = "analysis.paused-models";
 
     public static final String AUTH_INITIALIZED = "auth.initialized";
     public static final String AUTH_PASSWORD_HASH = "auth.password-hash";
@@ -61,6 +62,43 @@ public class SettingService {
 
     public String getHfToken() {
         return getValue(HF_TOKEN, "");
+    }
+
+    public Set<String> getPausedModels() {
+        String raw = getValue(PAUSED_MODELS, "");
+        if (!StringUtils.hasText(raw)) {
+            return Set.of();
+        }
+        Set<String> result = new java.util.LinkedHashSet<>();
+        for (String part : raw.split(",")) {
+            String trimmed = part.trim();
+            if (!trimmed.isEmpty()) {
+                result.add(trimmed);
+            }
+        }
+        return result;
+    }
+
+    public boolean isModelPaused(String modelId) {
+        if (!StringUtils.hasText(modelId)) {
+            return false;
+        }
+        return getPausedModels().contains(modelId.trim());
+    }
+
+    @Transactional
+    public void setModelPaused(String modelId, boolean paused) {
+        if (!StringUtils.hasText(modelId)) {
+            throw new IllegalArgumentException("模型 ID 不能为空");
+        }
+        String normalized = modelId.trim();
+        Set<String> current = new java.util.LinkedHashSet<>(getPausedModels());
+        if (paused) {
+            current.add(normalized);
+        } else {
+            current.remove(normalized);
+        }
+        upsert(PAUSED_MODELS, String.join(",", current));
     }
 
     @Transactional(readOnly = true)

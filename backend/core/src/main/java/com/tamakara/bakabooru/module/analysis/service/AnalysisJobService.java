@@ -195,15 +195,45 @@ public class AnalysisJobService {
 
     @Transactional
     public int retryAllFailed(String modelId) {
-        List<AnalysisJob> failed = StringUtils.hasText(modelId)
-                ? jobRepository.findByModelIdAndStatus(modelId.trim(), AnalysisJobStatus.FAILED)
-                : jobRepository.findByStatus(AnalysisJobStatus.FAILED);
-        Instant now = Instant.now();
-        int retried = 0;
-        for (AnalysisJob job : failed) {
-            if (requeueJob(job, now)) {
-                retried++;
-            }
+        String safeModel = StringUtils.hasText(modelId) ? modelId.trim() : null;
+        Timestamp now = Timestamp.from(Instant.now());
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("modelId", safeModel, java.sql.Types.VARCHAR)
+                .addValue("now", now);
+
+        int retried = jdbcTemplate.update("""
+                UPDATE analysis_jobs j
+                SET status = 'PENDING',
+                    attempts = 0,
+                    next_retry_at = :now,
+                    locked_by = NULL,
+                    locked_until = NULL,
+                    error_message = NULL,
+                    completed_at = NULL,
+                    updated_at = :now
+                WHERE j.status = 'FAILED'
+                  AND (CAST(:modelId AS VARCHAR) IS NULL OR j.model_id = CAST(:modelId AS VARCHAR))
+                  AND NOT EXISTS (
+                      SELECT 1 FROM analysis_jobs a
+                      WHERE a.image_id = j.image_id
+                        AND a.capability = j.capability
+                        AND a.model_id = j.model_id
+                        AND a.status IN ('PENDING', 'RUNNING')
+                  )
+                """, params);
+
+        if (retried > 0) {
+            jdbcTemplate.update("""
+                    UPDATE images i
+                    SET status = 'ANALYZING', analysis_error = NULL
+                    WHERE i.status <> 'ANALYZING'
+                      AND EXISTS (
+                          SELECT 1 FROM analysis_jobs j
+                          WHERE j.image_id = i.id
+                            AND (CAST(:modelId AS VARCHAR) IS NULL OR j.model_id = CAST(:modelId AS VARCHAR))
+                            AND j.status IN ('PENDING', 'RUNNING')
+                      )
+                    """, params);
         }
         return retried;
     }
@@ -238,18 +268,87 @@ public class AnalysisJobService {
 
     @Transactional
     public int clearFailed(String modelId) {
-        List<AnalysisJob> failed = StringUtils.hasText(modelId)
-                ? jobRepository.findByModelIdAndStatus(modelId.trim(), AnalysisJobStatus.FAILED)
-                : jobRepository.findByStatus(AnalysisJobStatus.FAILED);
-        int count = failed.size();
-        jobRepository.deleteAll(failed);
-        return count;
+        String safeModel = StringUtils.hasText(modelId) ? modelId.trim() : null;
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("modelId", safeModel, java.sql.Types.VARCHAR);
+        int cleared = jdbcTemplate.update("""
+                DELETE FROM analysis_jobs
+                WHERE status = 'FAILED'
+                  AND (CAST(:modelId AS VARCHAR) IS NULL OR model_id = CAST(:modelId AS VARCHAR))
+                """, params);
+        if (cleared > 0) {
+            reconcileImageStatusesAfterClear();
+        }
+        return cleared;
+    }
+
+    /** Clears all non-running jobs (PENDING, COMPLETED, FAILED) for a given model using bulk SQL. */
+    @Transactional
+    public int clearModelJobs(String modelId) {
+        if (!StringUtils.hasText(modelId)) {
+            throw new IllegalArgumentException("模型 ID 不能为空");
+        }
+        String safeModel = modelId.trim();
+        MapSqlParameterSource params = new MapSqlParameterSource().addValue("modelId", safeModel);
+
+        int cleared = jdbcTemplate.update("""
+                DELETE FROM analysis_jobs
+                WHERE model_id = :modelId
+                  AND status <> 'RUNNING'
+                """, params);
+
+        if (cleared > 0) {
+            jdbcTemplate.update("""
+                    DELETE FROM image_embeddings e
+                    WHERE e.model_id = :modelId
+                      AND e.status = 'PENDING'
+                      AND NOT EXISTS (
+                          SELECT 1 FROM analysis_jobs j
+                          WHERE j.image_id = e.image_id
+                            AND j.model_id = :modelId
+                            AND j.status IN ('PENDING', 'RUNNING')
+                      )
+                    """, params);
+            reconcileImageStatusesAfterClear();
+        }
+        return cleared;
+    }
+
+    private void reconcileImageStatusesAfterClear() {
+        jdbcTemplate.update("""
+                UPDATE images i
+                SET status = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM analysis_jobs j
+                            WHERE j.image_id = i.id AND j.status = 'FAILED'
+                        ) THEN 'ERROR'
+                        ELSE 'NORMAL'
+                    END,
+                    analysis_error = CASE
+                        WHEN EXISTS (
+                            SELECT 1 FROM analysis_jobs j
+                            WHERE j.image_id = i.id AND j.status = 'FAILED'
+                        ) THEN i.analysis_error
+                        ELSE NULL
+                    END
+                WHERE i.status IN ('ANALYZING', 'ERROR')
+                  AND NOT EXISTS (
+                      SELECT 1 FROM analysis_jobs j
+                      WHERE j.image_id = i.id AND j.status IN ('PENDING', 'RUNNING')
+                  )
+                """, new MapSqlParameterSource());
+    }
+
+    @Transactional
+    public boolean setModelPaused(String modelId, boolean paused) {
+        settingService.setModelPaused(modelId, paused);
+        return paused;
     }
 
     @Transactional(readOnly = true)
-    public ModelJobsResponseDto listJobsByModel(String modelId, String statusFilter, int limit) {
+    public ModelJobsResponseDto listJobsByModel(String modelId, String statusFilter, int page, int size) {
         String safeModel = modelId == null ? "" : modelId.trim();
-        int safeLimit = Math.min(Math.max(1, limit), 100);
+        int safeSize = Math.min(Math.max(1, size), 100);
         AnalysisJobStatus parsedStatus = null;
         if (StringUtils.hasText(statusFilter) && !"ALL".equalsIgnoreCase(statusFilter.trim())) {
             try {
@@ -264,8 +363,23 @@ public class AnalysisJobService {
         long succeeded = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.COMPLETED);
         long failed = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.FAILED);
 
+        long totalElements;
+        if (parsedStatus == null) {
+            totalElements = pending + running + succeeded + failed;
+        } else {
+            totalElements = switch (parsedStatus) {
+                case PENDING -> pending;
+                case RUNNING -> running;
+                case COMPLETED -> succeeded;
+                case FAILED -> failed;
+            };
+        }
+
+        int maxPage = totalElements == 0 ? 0 : (int) ((totalElements - 1) / safeSize);
+        int safePage = Math.min(Math.max(0, page), maxPage);
+
         List<ModelJobsResponseDto.JobItemDto> items = jobRepository
-                .findRecentByModelId(safeModel, parsedStatus, PageRequest.of(0, safeLimit))
+                .findRecentByModelId(safeModel, parsedStatus, PageRequest.of(safePage, safeSize))
                 .stream()
                 .map(j -> {
                     Image img = j.getImage();
@@ -286,7 +400,19 @@ public class AnalysisJobService {
                 })
                 .toList();
 
-        return new ModelJobsResponseDto(safeModel, pending, running, succeeded, failed, items);
+        boolean paused = settingService.isModelPaused(safeModel);
+        return new ModelJobsResponseDto(
+                safeModel,
+                paused,
+                safePage,
+                safeSize,
+                totalElements,
+                pending,
+                running,
+                succeeded,
+                failed,
+                items
+        );
     }
 
     @Transactional(readOnly = true)

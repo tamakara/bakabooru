@@ -34,6 +34,10 @@ export interface ModelJobItem {
 
 export interface ModelJobsResponse {
   modelId: string
+  paused: boolean
+  page: number
+  size: number
+  totalElements: number
   pendingCount: number
   runningCount: number
   succeededCount: number
@@ -43,9 +47,21 @@ export interface ModelJobsResponse {
 
 export const analysisApi = {
   summary: async () => (await apiClient.get<AnalysisQueueSummary>('/analysis/summary')).data,
-  listJobs: async (modelId: string, status?: string, limit = 50) =>
+  listJobs: async (modelId: string, status?: string, page = 0, size = 50) =>
     (await apiClient.get<ModelJobsResponse>('/analysis/jobs', {
-      params: { modelId, ...(status && status !== 'ALL' ? { status } : {}), limit },
+      params: { modelId, ...(status && status !== 'ALL' ? { status } : {}), page, size },
+    })).data,
+  clearJobs: async (modelId: string) =>
+    (await apiClient.delete<{ cleared: number }>('/analysis/jobs', {
+      params: { modelId },
+    })).data,
+  pauseModel: async (modelId: string) =>
+    (await apiClient.post<{ modelId: string; paused: boolean }>('/analysis/pause', null, {
+      params: { modelId },
+    })).data,
+  resumeModel: async (modelId: string) =>
+    (await apiClient.post<{ modelId: string; paused: boolean }>('/analysis/resume', null, {
+      params: { modelId },
     })).data,
   retryJob: async (jobId: number) => (await apiClient.post<{ retried: boolean }>(`/analysis/jobs/${jobId}/retry`)).data,
   retryFailed: async (modelId?: string) =>
