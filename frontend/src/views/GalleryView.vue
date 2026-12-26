@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, nextTick, onMounted, onUnmounted, ref, shallowRef, watch } from 'vue'
+import { computed, h, nextTick, ref, watch } from 'vue'
 import { useQuery, useQueryClient } from '@tanstack/vue-query'
 import { breakpointsTailwind, useBreakpoints } from '@vueuse/core'
 import {
@@ -33,50 +33,44 @@ import {
   SquareOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
-import { v4 as uuidv4 } from 'uuid'
-import SearchSider, { type GalleryFilterForm } from '../components/gallery/SearchSider.vue'
+import SearchSider from '../components/gallery/SearchSider.vue'
 import ImageDetail from '../components/gallery/ImageDetail.vue'
 import { searchApi } from '../api/search'
 import { imagesApi, type ImageDto, type ImageThumbnailDto } from '../api/images'
 import { analysisApi } from '../api/analysis'
 import { extractErrorMessage } from '../api/client'
 import { useUploadStore } from '../stores/upload'
+import { useGalleryStore } from '../stores/gallery'
 
 const message = useMessage()
 const dialog = useDialog()
 const queryClient = useQueryClient()
 const uploadStore = useUploadStore()
+const galleryStore = useGalleryStore()
 
 const breakpoints = useBreakpoints(breakpointsTailwind)
 const isMobile = breakpoints.smaller('lg')
-const collapsed = ref(isMobile.value)
+if (galleryStore.siderCollapsed === null) {
+  galleryStore.siderCollapsed = isMobile.value
+}
+const collapsed = computed({
+  get: () => galleryStore.siderCollapsed ?? isMobile.value,
+  set: (v: boolean) => {
+    galleryStore.siderCollapsed = v
+  },
+})
 watch(isMobile, (val) => {
-  collapsed.value = val
-})
-
-const searchTab = ref<'TEXT' | 'IMAGE'>('TEXT')
-const formState = ref<GalleryFilterForm>({
-  query: '',
-  mode: 'HYBRID',
-  tags: '',
-  status: null,
-  sortBy: 'createdAt',
-  sortDirection: 'DESC',
-})
-
-type ActiveQuery =
-  | { kind: 'TEXT'; form: GalleryFilterForm; randomSeed: string }
-  | { kind: 'IMAGE'; file: File; threshold: number; seed: string }
-  | { kind: 'SIMILAR'; sourceImage: { id: number; title: string; thumbnailUrl: string }; threshold: number; seed: string }
-
-const activeQuery = shallowRef<ActiveQuery>({
-  kind: 'TEXT',
-  form: { ...formState.value },
-  randomSeed: uuidv4(),
+  galleryStore.siderCollapsed = val
 })
 
 const PAGE_SIZE = 100
-const page = ref(1)
+const activeQuery = computed(() => galleryStore.activeQuery)
+const page = computed({
+  get: () => galleryStore.page,
+  set: (v: number) => {
+    galleryStore.page = v
+  },
+})
 
 const { data, isLoading, isError, error, refetch } = useQuery({
   queryKey: ['gallery', activeQuery, page],
@@ -87,8 +81,8 @@ const { data, isLoading, isError, error, refetch } = useQuery({
     if (q.kind === 'TEXT') {
       return searchApi.search({
         query: q.form.query.trim() || undefined,
-        mode: q.form.mode,
-        tags: q.form.tags.trim() || undefined,
+        mode: 'HYBRID',
+        tags: q.form.tags.length ? q.form.tags.join(' ') : undefined,
         status: q.form.status ?? undefined,
         sort: `${q.form.sortBy},${q.form.sortDirection}`,
         randomSeed: q.randomSeed,
@@ -97,7 +91,14 @@ const { data, isLoading, isError, error, refetch } = useQuery({
       })
     }
     if (q.kind === 'IMAGE') {
-      return searchApi.searchByImage(q.file, q.threshold, page.value - 1, PAGE_SIZE)
+      return searchApi.searchByImage(
+        q.file,
+        q.threshold,
+        page.value - 1,
+        PAGE_SIZE,
+        q.tags.length ? q.tags.join(' ') : undefined,
+        q.status ?? undefined
+      )
     }
     return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, PAGE_SIZE)
   },
@@ -120,33 +121,27 @@ const hasPrevPage = computed(() => page.value > 1)
 const searchMode = computed(() => data.value?.mode ?? 'BROWSE')
 
 function handleSearchText() {
-  page.value = 1
   clearSelection()
-  activeQuery.value = { kind: 'TEXT', form: { ...formState.value }, randomSeed: uuidv4() }
+  galleryStore.submitTextSearch()
   if (isMobile.value) collapsed.value = true
 }
 
-function handleSearchImage(payload: { file: File; threshold: number }) {
-  page.value = 1
+function handleSearchImage() {
   clearSelection()
-  activeQuery.value = { kind: 'IMAGE', file: payload.file, threshold: payload.threshold, seed: uuidv4() }
-  if (isMobile.value) collapsed.value = true
+  if (galleryStore.submitImageSearch() && isMobile.value) {
+    collapsed.value = true
+  }
 }
 
 function handleFindSimilar(source: { id: number; title: string; thumbnailUrl: string }) {
-  page.value = 1
   clearSelection()
-  activeQuery.value = { kind: 'SIMILAR', sourceImage: source, threshold: 0.0, seed: uuidv4() }
+  galleryStore.submitFindSimilar(source)
 }
 
 function handleSearchByTag(tagName: string) {
-  formState.value = {
-    ...formState.value,
-    query: '',
-    tags: `${tagName} `,
-  }
-  searchTab.value = 'TEXT'
-  handleSearchText()
+  clearSelection()
+  galleryStore.searchByTag(tagName)
+  if (isMobile.value) collapsed.value = true
 }
 
 const statusLabelMap: Record<string, string> = {
@@ -158,20 +153,12 @@ const statusLabelMap: Record<string, string> = {
 const hasActiveTextFilter = computed(() => {
   if (activeQuery.value.kind !== 'TEXT') return false
   const f = activeQuery.value.form
-  return Boolean(f.query.trim() || f.tags.trim() || f.status)
+  return Boolean(f.query.trim() || f.tags.length > 0 || f.status)
 })
 
 function handleReset() {
-  formState.value = {
-    query: '',
-    mode: 'HYBRID',
-    tags: '',
-    status: null,
-    sortBy: 'createdAt',
-    sortDirection: 'DESC',
-  }
-  searchTab.value = 'TEXT'
-  handleSearchText()
+  clearSelection()
+  galleryStore.resetAll()
 }
 
 function formatScore(img: ImageThumbnailDto): string | null {
@@ -427,61 +414,10 @@ function handlePrevDetail() {
 function handleNextDetail() {
   if (hasNextDetail.value) openDetail(images.value[currentDetailIndex.value + 1]!.id)
 }
-
-// ===== Global drag-drop & paste upload =====
-const dragging = ref(false)
-let dragCounter = 0
-
-function onDragEnter(e: DragEvent) {
-  if (e.dataTransfer?.types.includes('Files')) {
-    dragCounter++
-    dragging.value = true
-  }
-}
-
-function onDragLeave() {
-  dragCounter = Math.max(0, dragCounter - 1)
-  if (dragCounter === 0) dragging.value = false
-}
-
-function onDrop(e: DragEvent) {
-  dragCounter = 0
-  dragging.value = false
-  const files = Array.from(e.dataTransfer?.files ?? [])
-  const count = uploadStore.enqueueFiles(files)
-  if (count > 0) message.info(`已加入 ${count} 张图片到上传队列`)
-}
-
-function onGlobalPaste(e: ClipboardEvent) {
-  if (showDetail.value || searchTab.value === 'IMAGE') return
-  const tag = (e.target as HTMLElement)?.tagName
-  if (tag === 'INPUT' || tag === 'TEXTAREA') return
-  const files: File[] = []
-  for (const item of e.clipboardData?.items ?? []) {
-    if (item.type.startsWith('image/')) {
-      const f = item.getAsFile()
-      if (f) files.push(f)
-    }
-  }
-  if (files.length > 0) {
-    const count = uploadStore.enqueueFiles(files)
-    if (count > 0) message.info(`已从剪贴板上传 ${count} 张图片`)
-  }
-}
-
-onMounted(() => window.addEventListener('paste', onGlobalPaste))
-onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
 </script>
 
 <template>
-  <n-layout
-    has-sider
-    class="h-full w-full min-h-0 min-w-0 relative"
-    @dragenter.prevent="onDragEnter"
-    @dragover.prevent
-    @dragleave.prevent="onDragLeave"
-    @drop.prevent="onDrop"
-  >
+  <n-layout has-sider class="h-full w-full min-h-0 min-w-0 relative">
     <n-layout-sider
       bordered
       collapse-mode="transform"
@@ -493,8 +429,6 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
       :width="280"
     >
       <SearchSider
-        v-model:form="formState"
-        v-model:search-tab="searchTab"
         @search-text="handleSearchText"
         @search-image="handleSearchImage"
         @reset="handleReset"
@@ -533,8 +467,8 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
               <n-tag v-if="activeQuery.form.query.trim()" size="small" :bordered="false" type="info" class="min-w-0 max-w-[140px] sm:max-w-[180px]">
                 <span class="truncate block">{{ activeQuery.form.query.trim() }}</span>
               </n-tag>
-              <n-tag v-if="activeQuery.form.tags.trim()" size="small" :bordered="false" type="success" class="hidden sm:inline-flex min-w-0 max-w-[180px]">
-                <span class="truncate block"># {{ activeQuery.form.tags.trim() }}</span>
+              <n-tag v-if="activeQuery.form.tags.length" size="small" :bordered="false" type="success" class="hidden sm:inline-flex shrink-0">
+                标签 {{ activeQuery.form.tags.length }} 项
               </n-tag>
               <n-tag v-if="activeQuery.form.status" size="small" :bordered="false" class="hidden md:inline-flex shrink-0">
                 状态：{{ statusLabelMap[activeQuery.form.status] || activeQuery.form.status }}
@@ -588,8 +522,8 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
         </div>
       </n-layout-header>
 
-      <!-- 主图库方形网格（零圆角、无边框、4px 极细间隙，100 张/页） -->
-      <n-layout-content :native-scrollbar="false" content-style="padding: 4px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
+      <!-- 主图库方形网格（零圆角、无边框、2px 细线间隙，100 张/页） -->
+      <n-layout-content :native-scrollbar="false" content-style="padding: 2px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
         <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="m-2">
           {{ data.degradedReason }}
         </n-alert>
@@ -599,12 +533,12 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
         </div>
 
         <div v-else-if="images.length === 0" class="flex justify-center items-center h-full min-h-[260px]">
-          <n-empty description="未找到图片（可直接拖拽或 Ctrl+V 粘贴图片上传）" />
+          <n-empty description="未找到图片（可将图片拖入右下角上传列表，或点击右下角上传按钮）" />
         </div>
 
         <div
           v-else
-          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-1"
+          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-[2px]"
         >
           <div
             v-for="image in images"
@@ -709,16 +643,5 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
       :on-clickoutside="() => (showDropdown = false)"
       @select="handleDropdownSelect"
     />
-
-    <!-- 全局拖拽上传提示蒙层 -->
-    <div
-      v-if="dragging"
-      class="pointer-events-none fixed inset-0 z-50 flex items-center justify-center bg-black/40 backdrop-blur-xs"
-    >
-      <div class="rounded-xl border-2 border-dashed border-gray-300 bg-white dark:bg-neutral-900 px-8 py-6 text-center shadow-2xl">
-        <div class="text-base font-semibold">松开即可上传图片</div>
-        <div class="mt-1 text-xs text-gray-500">自动去重并在后台建立标签与语义索引</div>
-      </div>
-    </div>
   </n-layout>
 </template>

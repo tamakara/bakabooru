@@ -30,11 +30,24 @@ export const searchApi = {
   search: async (req: SearchRequest) =>
     (await apiClient.post<SearchResult<ImageThumbnailDto>>('/search', req)).data,
 
-  searchByImage: async (file: File, threshold: number, page: number, size: number) => {
+  searchByImage: async (
+    file: File,
+    threshold: number,
+    page: number,
+    size: number,
+    tags?: string,
+    status?: 'NORMAL' | 'ANALYZING' | 'ERROR'
+  ) => {
     const form = new FormData()
     form.append('file', file)
     return (await apiClient.post<SearchResult<ImageThumbnailDto>>('/search/image', form, {
-      params: { threshold, page, size },
+      params: {
+        threshold,
+        page,
+        size,
+        ...(tags ? { tags } : {}),
+        ...(status ? { status } : {}),
+      },
       headers: { 'Content-Type': 'multipart/form-data' },
     })).data
   },

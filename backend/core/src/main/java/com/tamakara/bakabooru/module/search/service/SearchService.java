@@ -102,15 +102,21 @@ public class SearchService {
         return buildResult(rows, page, size, requestedMode, false, null, start);
     }
 
-    public SearchResultDto<ImageThumbnailDto> searchByImage(MultipartFile file, Double threshold, Integer page, Integer size)
-            throws IOException {
+    public SearchResultDto<ImageThumbnailDto> searchByImage(
+            MultipartFile file,
+            Double threshold,
+            String tags,
+            String status,
+            Integer page,
+            Integer size
+    ) throws IOException {
         long start = System.currentTimeMillis();
         int safePage = page == null ? 0 : Math.max(0, page);
         int safeSize = size == null ? 24 : Math.min(Math.max(1, size), MAX_PAGE_SIZE);
 
         String activeModel = settingService.getActiveEmbeddingId();
         if (!StringUtils.hasText(activeModel)) {
-            throw new IllegalStateException("请先在设置页启用一个语义检索模型");
+            throw new IllegalStateException("请先在模型页启用一个语义检索模型");
         }
 
         var resp = inferenceClient.encodeImageFile(file, activeModel);
@@ -120,8 +126,12 @@ public class SearchService {
         List<Float> vector = resp.embedding().stream().map(Double::floatValue).toList();
         Integer dim = modelService.dimensionOf(activeModel);
 
+        Set<String> positiveTags = new HashSet<>();
+        Set<String> negativeTags = new HashSet<>();
+        parseTags(tags, positiveTags, negativeTags);
+
         List<ImageThumbnailDto> rows = searchRepository.searchSemantic(
-                vector, activeModel, dim, Set.of(), Set.of(), null,
+                vector, activeModel, dim, positiveTags, negativeTags, status,
                 toMaxDistance(threshold), null, safeSize + 1, safePage * safeSize
         );
         return buildResult(rows, safePage, safeSize, "IMAGE", false, null, start);

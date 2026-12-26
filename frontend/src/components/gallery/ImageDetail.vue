@@ -5,7 +5,6 @@ import {
   NAutoComplete,
   NButton,
   NConfigProvider,
-  NDivider,
   NIcon,
   NInput,
   NInputGroup,
@@ -20,20 +19,15 @@ import {
 } from 'naive-ui'
 import {
   AddOutline,
+  CheckmarkOutline,
   ChevronBackOutline,
   ChevronForwardOutline,
   CloseOutline,
-  DocumentTextOutline,
+  CopyOutline,
   DownloadOutline,
-  EyeOutline,
-  HardwareChipOutline,
-  ImageOutline,
   PencilOutline,
-  PricetagOutline,
   RefreshOutline,
-  ResizeOutline,
   SearchOutline,
-  TimeOutline,
   TrashOutline,
 } from '@vicons/ionicons5'
 import { imagesApi, type ImageDto, type ImageTagDto } from '../../api/images'
@@ -67,7 +61,7 @@ const isEditingTags = ref(false)
 const newTagName = ref('')
 const tagSearchOptions = ref<AutoCompleteOption[]>([])
 const addingTag = ref(false)
-const recomputing = ref(false)
+const recomputingKind = ref<'tags' | 'vectors' | null>(null)
 const showPreview = ref(false)
 
 const tagTypeOrder = ['copyright', 'character', 'artist', 'general', 'meta', 'quality', 'rating', 'year']
@@ -105,7 +99,28 @@ const formattedSize = computed(() => {
 
 const formattedCreatedAt = computed(() => {
   if (!props.image?.createdAt) return '-'
+  const d = new Date(props.image.createdAt)
+  const pad = (n: number) => String(n).padStart(2, '0')
+  return `${d.getFullYear()}-${pad(d.getMonth() + 1)}-${pad(d.getDate())} ${pad(d.getHours())}:${pad(d.getMinutes())}`
+})
+
+const formattedCreatedAtFull = computed(() => {
+  if (!props.image?.createdAt) return '-'
   return new Date(props.image.createdAt).toLocaleString('zh-CN', { hour12: false })
+})
+
+const shortHash = computed(() => {
+  const hash = props.image?.hash ?? ''
+  if (hash.length <= 16) return hash || '-'
+  return `${hash.slice(0, 10)}…${hash.slice(-6)}`
+})
+
+const aspectRatioText = computed(() => {
+  const w = props.image?.width ?? 0
+  const h = props.image?.height ?? 0
+  if (!w || !h) return ''
+  const mp = (w * h) / 1_000_000
+  return mp >= 0.1 ? `${mp.toFixed(1)} MP` : ''
 })
 
 const groupedTags = computed(() => {
@@ -211,9 +226,27 @@ function handleTagClick(tag: ImageTagDto) {
   emit('update:show', false)
 }
 
+async function copyText(text: string, label: string) {
+  if (!text) return
+  try {
+    await navigator.clipboard.writeText(text)
+    message.success(`已复制${label}`)
+  } catch {
+    const input = document.createElement('textarea')
+    input.value = text
+    input.style.position = 'fixed'
+    input.style.opacity = '0'
+    document.body.appendChild(input)
+    input.select()
+    document.execCommand('copy')
+    document.body.removeChild(input)
+    message.success(`已复制${label}`)
+  }
+}
+
 async function handleRecompute(kind: 'tags' | 'vectors') {
-  if (!props.image || recomputing.value) return
-  recomputing.value = true
+  if (!props.image || recomputingKind.value) return
+  recomputingKind.value = kind
   try {
     if (kind === 'tags') await analysisApi.enqueueTags(props.image.id)
     else await analysisApi.enqueueVectors(props.image.id)
@@ -222,7 +255,7 @@ async function handleRecompute(kind: 'tags' | 'vectors') {
   } catch (err) {
     message.error(extractErrorMessage(err, '提交分析任务失败'))
   } finally {
-    recomputing.value = false
+    recomputingKind.value = null
   }
 }
 
@@ -310,17 +343,17 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
           </div>
 
           <!-- 右侧暗色信息面板 -->
-          <div class="flex-none w-full lg:w-[390px] lg:h-full bg-neutral-900 border-t lg:border-t-0 lg:border-l border-neutral-800 flex flex-col relative z-20 min-h-[40vh]">
+          <div class="flex-none w-full lg:w-[400px] lg:h-full bg-neutral-900 border-t lg:border-t-0 lg:border-l border-neutral-800 flex flex-col relative z-20 min-h-[40vh]">
             <!-- 顶部操作栏 -->
             <div v-if="loading" class="p-4 border-b border-neutral-800 shrink-0">
               <div class="grid grid-cols-3 gap-2">
-                <n-skeleton height="34px" :sharp="false" />
-                <n-skeleton height="34px" :sharp="false" />
-                <n-skeleton height="34px" :sharp="false" />
+                <n-skeleton height="32px" :sharp="false" />
+                <n-skeleton height="32px" :sharp="false" />
+                <n-skeleton height="32px" :sharp="false" />
               </div>
             </div>
 
-            <div v-else-if="image" class="p-3.5 border-b border-neutral-800 shrink-0 flex items-center gap-2">
+            <div v-else-if="image" class="px-4 py-3 border-b border-neutral-800 shrink-0 flex items-center gap-2">
               <n-button
                 secondary
                 type="primary"
@@ -348,15 +381,23 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
               </n-button>
             </div>
 
+            <!-- 加载骨架 -->
+            <div v-if="loading" class="flex-1 p-4 space-y-4">
+              <n-skeleton text :repeat="2" />
+              <n-skeleton height="128px" :sharp="false" />
+              <n-skeleton height="96px" :sharp="false" />
+              <n-skeleton text :repeat="4" />
+            </div>
+
             <!-- 详情内容 -->
-            <div v-if="image && !loading" class="flex-1 overflow-y-auto p-4 space-y-5">
-              <!-- 标题 -->
-              <div>
+            <div v-else-if="image" class="flex-1 overflow-y-auto p-4 space-y-4">
+              <!-- 标题与摘要 -->
+              <div class="space-y-1.5">
                 <div v-if="!editingName" class="flex items-start justify-between gap-2">
-                  <h3 class="text-base font-semibold text-white break-all m-0 leading-snug">{{ image.title }}</h3>
+                  <h3 class="text-[15px] font-semibold text-white break-all m-0 leading-snug">{{ image.title }}</h3>
                   <n-tooltip trigger="hover">
                     <template #trigger>
-                      <n-button size="tiny" quaternary circle @click="editingName = true">
+                      <n-button size="tiny" quaternary circle class="shrink-0 mt-0.5" @click="editingName = true">
                         <template #icon><n-icon :component="PencilOutline" /></template>
                       </n-button>
                     </template>
@@ -374,121 +415,183 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
                   <n-button size="small" type="primary" @click="saveTitle">保存</n-button>
                   <n-button size="small" quaternary @click="cancelEditName">取消</n-button>
                 </div>
-              </div>
 
-              <!-- 基础属性 -->
-              <div class="grid grid-cols-2 gap-x-3 gap-y-2.5 text-xs text-gray-300">
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <n-icon class="text-gray-500 shrink-0" :component="ResizeOutline" />
-                  <span class="tabular-nums">{{ image.width }} × {{ image.height }}</span>
-                </div>
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <n-icon class="text-gray-500 shrink-0" :component="ImageOutline" />
-                  <span class="tabular-nums">{{ formattedSize }} · {{ image.extension.toUpperCase() }}</span>
-                </div>
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <n-icon class="text-gray-500 shrink-0" :component="EyeOutline" />
-                  <span class="tabular-nums">查看 {{ image.viewCount }} 次</span>
-                </div>
-                <div class="flex items-center gap-1.5 min-w-0">
-                  <n-icon class="text-gray-500 shrink-0" :component="TimeOutline" />
-                  <span class="truncate tabular-nums">{{ formattedCreatedAt }}</span>
-                </div>
-              </div>
-
-              <!-- 语义向量索引 -->
-              <div class="space-y-2">
-                <div class="flex items-center justify-between">
-                  <span class="text-xs text-gray-400 font-semibold uppercase tracking-wider flex items-center gap-1.5">
-                    <n-icon :component="HardwareChipOutline" /> 语义索引
+                <div class="flex items-center flex-wrap gap-1.5 text-xs text-neutral-400 tabular-nums">
+                  <span class="px-1.5 py-0.5 rounded bg-neutral-800 text-neutral-200 font-medium text-[11px] leading-none">
+                    {{ image.extension.toUpperCase() }}
                   </span>
-                  <n-tooltip trigger="hover">
-                    <template #trigger>
-                      <n-button size="tiny" secondary circle :loading="recomputing" @click="handleRecompute('vectors')">
-                        <template #icon><n-icon :component="RefreshOutline" /></template>
+                  <span>{{ image.width }} × {{ image.height }}</span>
+                  <span class="text-neutral-600">·</span>
+                  <span>{{ formattedSize }}</span>
+                  <template v-if="aspectRatioText">
+                    <span class="text-neutral-600">·</span>
+                    <span>{{ aspectRatioText }}</span>
+                  </template>
+                </div>
+              </div>
+
+              <!-- 基本信息卡片 -->
+              <section class="rounded-lg bg-neutral-800/45 border border-neutral-800 overflow-hidden">
+                <div class="grid grid-cols-2 gap-px bg-neutral-800/70">
+                  <div class="bg-neutral-900/75 px-3.5 py-2.5">
+                    <div class="text-[11px] text-neutral-400 mb-0.5">分辨率</div>
+                    <div class="text-[13px] font-medium text-neutral-100 tabular-nums">
+                      {{ image.width }} × {{ image.height }}
+                    </div>
+                  </div>
+                  <div class="bg-neutral-900/75 px-3.5 py-2.5">
+                    <div class="text-[11px] text-neutral-400 mb-0.5">文件大小</div>
+                    <div class="text-[13px] font-medium text-neutral-100 tabular-nums">
+                      {{ formattedSize }}
+                    </div>
+                  </div>
+                  <div class="bg-neutral-900/75 px-3.5 py-2.5">
+                    <div class="text-[11px] text-neutral-400 mb-0.5">查看次数</div>
+                    <div class="text-[13px] font-medium text-neutral-100 tabular-nums">
+                      {{ image.viewCount }} 次
+                    </div>
+                  </div>
+                  <div class="bg-neutral-900/75 px-3.5 py-2.5 min-w-0">
+                    <div class="text-[11px] text-neutral-400 mb-0.5">上传时间</div>
+                    <n-tooltip trigger="hover" placement="top">
+                      <template #trigger>
+                        <div class="text-[13px] font-medium text-neutral-100 tabular-nums truncate">
+                          {{ formattedCreatedAt }}
+                        </div>
+                      </template>
+                      {{ formattedCreatedAtFull }}
+                    </n-tooltip>
+                  </div>
+                </div>
+
+                <div class="border-t border-neutral-800/90 divide-y divide-neutral-800/60">
+                  <div class="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span class="text-xs text-neutral-400 shrink-0">文件名</span>
+                    <div class="flex items-center gap-1 min-w-0">
+                      <n-tooltip trigger="hover" placement="top">
+                        <template #trigger>
+                          <span class="text-xs text-neutral-200 font-mono truncate">{{ image.fileName }}</span>
+                        </template>
+                        {{ image.fileName }}
+                      </n-tooltip>
+                      <n-button
+                        size="tiny"
+                        quaternary
+                        circle
+                        class="shrink-0"
+                        aria-label="复制文件名"
+                        @click="copyText(image.fileName, '文件名')"
+                      >
+                        <template #icon><n-icon :size="13" :component="CopyOutline" /></template>
                       </n-button>
-                    </template>
-                    重新计算语义向量
-                  </n-tooltip>
+                    </div>
+                  </div>
+
+                  <div class="px-3.5 py-2 flex items-center justify-between gap-3">
+                    <span class="text-xs text-neutral-400 shrink-0">SHA-256</span>
+                    <div class="flex items-center gap-1 min-w-0">
+                      <n-tooltip trigger="hover" placement="top">
+                        <template #trigger>
+                          <span class="text-xs text-neutral-300 font-mono tabular-nums">{{ shortHash }}</span>
+                        </template>
+                        {{ image.hash }}
+                      </n-tooltip>
+                      <n-button
+                        size="tiny"
+                        quaternary
+                        circle
+                        class="shrink-0"
+                        aria-label="复制 SHA-256"
+                        @click="copyText(image.hash, 'SHA-256')"
+                      >
+                        <template #icon><n-icon :size="13" :component="CopyOutline" /></template>
+                      </n-button>
+                    </div>
+                  </div>
                 </div>
-                <div class="flex flex-wrap gap-1.5">
-                  <n-tag
-                    v-for="modelId in image.indexedModelIds"
-                    :key="modelId"
-                    size="small"
-                    :bordered="false"
-                    type="success"
-                  >
-                    {{ formatModelName(modelId) }}
-                  </n-tag>
-                  <span v-if="!image.indexedModelIds.length" class="text-xs text-gray-500 italic">尚未建立向量索引</span>
+              </section>
+
+              <!-- AI 分析状态卡片 -->
+              <section class="rounded-lg bg-neutral-800/45 border border-neutral-800 px-3.5 py-3 space-y-2.5">
+                <div class="text-xs font-semibold text-neutral-300">AI 分析</div>
+
+                <div class="flex items-center justify-between gap-2">
+                  <span class="text-xs text-neutral-400 shrink-0">语义向量</span>
+                  <div class="flex items-center gap-1.5 min-w-0 justify-end">
+                    <div class="flex flex-wrap justify-end gap-1">
+                      <n-tag
+                        v-for="modelId in image.indexedModelIds"
+                        :key="modelId"
+                        size="small"
+                        :bordered="false"
+                        type="success"
+                      >
+                        {{ formatModelName(modelId) }}
+                      </n-tag>
+                      <n-tag v-if="!image.indexedModelIds.length" size="small" :bordered="false">
+                        未建立
+                      </n-tag>
+                    </div>
+                    <n-button
+                      size="tiny"
+                      quaternary
+                      :loading="recomputingKind === 'vectors'"
+                      :disabled="recomputingKind !== null && recomputingKind !== 'vectors'"
+                      @click="handleRecompute('vectors')"
+                    >
+                      <template #icon><n-icon :component="RefreshOutline" /></template>
+                      重算
+                    </n-button>
+                  </div>
                 </div>
-                <div v-if="image.analysisError" class="text-xs text-amber-400 bg-amber-950/40 p-2 rounded">
+
+                <div class="flex items-center justify-between gap-2 pt-2 border-t border-neutral-800/70">
+                  <span class="text-xs text-neutral-400 shrink-0">自动标签</span>
+                  <div class="flex items-center gap-1.5">
+                    <span class="text-xs text-neutral-200 tabular-nums">
+                      {{ image.tags.length ? `已识别 ${image.tags.length} 个` : '暂无标签' }}
+                    </span>
+                    <n-button
+                      size="tiny"
+                      quaternary
+                      :loading="recomputingKind === 'tags'"
+                      :disabled="recomputingKind !== null && recomputingKind !== 'tags'"
+                      @click="handleRecompute('tags')"
+                    >
+                      <template #icon><n-icon :component="RefreshOutline" /></template>
+                      重算
+                    </n-button>
+                  </div>
+                </div>
+
+                <div
+                  v-if="image.analysisError"
+                  class="text-xs text-amber-300 bg-amber-950/50 border border-amber-800/40 px-2.5 py-2 rounded"
+                >
                   {{ image.analysisError }}
                 </div>
-              </div>
-
-              <!-- 文件名与哈希 -->
-              <div class="space-y-2.5">
-                <div class="flex flex-col gap-1">
-                  <span class="text-gray-500 text-xs flex items-center gap-1">
-                    <n-icon :component="DocumentTextOutline" /> 文件名
-                  </span>
-                  <n-tooltip trigger="hover" placement="top">
-                    <template #trigger>
-                      <span class="text-gray-300 text-xs truncate font-mono bg-black/35 px-2.5 py-1.5 rounded border border-neutral-800 select-all block">
-                        {{ image.fileName }}
-                      </span>
-                    </template>
-                    {{ image.fileName }}
-                  </n-tooltip>
-                </div>
-                <div class="flex flex-col gap-1">
-                  <span class="text-gray-500 text-xs"># SHA-256</span>
-                  <n-tooltip trigger="hover" placement="top">
-                    <template #trigger>
-                      <span class="text-gray-300 text-xs truncate font-mono bg-black/35 px-2.5 py-1.5 rounded border border-neutral-800 select-all block">
-                        {{ image.hash }}
-                      </span>
-                    </template>
-                    {{ image.hash }}
-                  </n-tooltip>
-                </div>
-              </div>
-
-              <n-divider class="!my-0" />
+              </section>
 
               <!-- 标签部分（保留原版彩色分组，点击标签可直接筛选） -->
-              <div class="flex flex-col gap-3">
-                <div class="flex items-center justify-between">
-                  <div class="text-xs text-gray-400 uppercase font-semibold tracking-wider flex items-center gap-1.5">
-                    <n-icon :component="PricetagOutline" />
-                    标签 ({{ image.tags.length }})
+              <section class="rounded-lg bg-neutral-800/45 border border-neutral-800 px-3.5 py-3 space-y-3">
+                <div class="flex items-center justify-between gap-2">
+                  <div class="flex items-center gap-2">
+                    <span class="text-xs font-semibold text-neutral-300">标签</span>
+                    <span class="px-1.5 py-0.5 rounded-full bg-neutral-800 text-[11px] text-neutral-400 tabular-nums leading-none">
+                      {{ image.tags.length }}
+                    </span>
                   </div>
-                  <div class="flex gap-1.5">
-                    <n-tooltip trigger="hover">
-                      <template #trigger>
-                        <n-button
-                          size="tiny"
-                          secondary
-                          circle
-                          :type="isEditingTags ? 'warning' : 'default'"
-                          @click="isEditingTags = !isEditingTags"
-                        >
-                          <template #icon><n-icon :component="PencilOutline" /></template>
-                        </n-button>
-                      </template>
-                      {{ isEditingTags ? '完成编辑' : '编辑标签' }}
-                    </n-tooltip>
-                    <n-tooltip trigger="hover">
-                      <template #trigger>
-                        <n-button size="tiny" secondary circle :loading="recomputing" @click="handleRecompute('tags')">
-                          <template #icon><n-icon :component="RefreshOutline" /></template>
-                        </n-button>
-                      </template>
-                      重新生成自动标签
-                    </n-tooltip>
-                  </div>
+                  <n-button
+                    size="tiny"
+                    secondary
+                    :type="isEditingTags ? 'warning' : 'default'"
+                    @click="isEditingTags = !isEditingTags"
+                  >
+                    <template #icon>
+                      <n-icon :component="isEditingTags ? CheckmarkOutline : PencilOutline" />
+                    </template>
+                    {{ isEditingTags ? '完成' : '编辑' }}
+                  </n-button>
                 </div>
 
                 <div v-if="isEditingTags">
@@ -509,11 +612,12 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
                   </n-input-group>
                 </div>
 
-                <div v-if="image.tags.length" class="flex flex-col gap-3">
+                <div v-if="image.tags.length" class="space-y-3">
                   <template v-for="type in tagTypeOrder" :key="type">
-                    <div v-if="groupedTags[type]?.length" class="flex flex-col gap-1.5">
-                      <div class="text-[11px] text-gray-500 font-semibold ml-0.5">
-                        {{ tagTypeMap[type] || type }}
+                    <div v-if="groupedTags[type]?.length" class="space-y-1.5">
+                      <div class="flex items-center gap-1.5 text-[11px] text-neutral-400">
+                        <span class="font-medium">{{ tagTypeMap[type] || type }}</span>
+                        <span class="text-neutral-600 tabular-nums">{{ groupedTags[type]!.length }}</span>
                       </div>
                       <div class="flex flex-wrap gap-1.5">
                         <n-tag
@@ -535,8 +639,10 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
                     </div>
                   </template>
                 </div>
-                <span v-else class="text-gray-500 text-xs italic">暂无标签</span>
-              </div>
+                <div v-else class="text-xs text-neutral-500 py-1">
+                  暂无标签，可点击右上角「编辑」手动添加，或在「AI 分析」中点击重算
+                </div>
+              </section>
             </div>
           </div>
         </div>

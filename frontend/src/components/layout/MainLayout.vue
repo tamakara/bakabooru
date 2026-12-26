@@ -1,5 +1,5 @@
 <script setup lang="ts">
-import { computed, h, ref } from 'vue'
+import { computed, h } from 'vue'
 import { RouterLink, useRoute, useRouter } from 'vue-router'
 import {
   NButton,
@@ -11,13 +11,10 @@ import {
   NMenu,
   NTooltip,
   type MenuOption,
-  useMessage,
 } from 'naive-ui'
 import {
-  ArrowUpload24Regular as UploadIcon,
   Cube24Regular as ModelIcon,
   DoorArrowRight20Regular as LogoutIcon,
-  Folder24Regular as FolderIcon,
   Image24Regular as GalleryIcon,
   Navigation24Regular as MenuIcon,
   Settings24Regular as SettingsIcon,
@@ -26,20 +23,14 @@ import {
 } from '@vicons/fluent'
 import { useThemeStore } from '../../stores/theme'
 import { useAppConfigStore } from '../../stores/appConfig'
-import { useUploadStore } from '../../stores/upload'
 import UploadProgressDock from '../upload/UploadProgressDock.vue'
 
 const route = useRoute()
 const router = useRouter()
-const message = useMessage()
 const themeStore = useThemeStore()
 const appConfig = useAppConfigStore()
-const uploadStore = useUploadStore()
 
 const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'boot')
-
-const fileInputRef = ref<HTMLInputElement | null>(null)
-const folderInputRef = ref<HTMLInputElement | null>(null)
 
 function renderIcon(icon: unknown) {
   return () => h(NIcon, null, { default: () => h(icon as never) })
@@ -63,25 +54,6 @@ const menuOptions: MenuOption[] = [
   },
 ]
 
-const uploadOptions = [
-  { label: '选择图片文件', key: 'files', icon: renderIcon(GalleryIcon) },
-  { label: '导入文件夹', key: 'folder', icon: renderIcon(FolderIcon) },
-]
-
-function handleUploadMenu(key: string) {
-  if (key === 'files') fileInputRef.value?.click()
-  else if (key === 'folder') folderInputRef.value?.click()
-}
-
-function handleFileSelect(e: Event) {
-  const input = e.target as HTMLInputElement
-  if (!input.files?.length) return
-  const count = uploadStore.enqueueFiles(Array.from(input.files))
-  if (count > 0) message.info(`已加入 ${count} 张图片到上传队列`)
-  else message.warning('未找到支持的图片文件')
-  input.value = ''
-}
-
 function handleLogout() {
   localStorage.removeItem('token')
   router.push('/login')
@@ -101,13 +73,6 @@ function handleLogout() {
         <n-menu mode="horizontal" :options="menuOptions" :value="String(route.name)" responsive />
 
         <div class="flex items-center pl-2 border-l border-gray-200 dark:border-neutral-800 gap-1.5">
-          <n-dropdown trigger="click" :options="uploadOptions" @select="handleUploadMenu">
-            <n-button size="small" secondary type="primary">
-              <template #icon><n-icon><UploadIcon /></n-icon></template>
-              上传
-            </n-button>
-          </n-dropdown>
-
           <n-tooltip trigger="hover">
             <template #trigger>
               <n-button circle quaternary size="small" @click="themeStore.toggleTheme" aria-label="切换主题">
@@ -134,11 +99,6 @@ function handleLogout() {
       </div>
 
       <div class="sm:hidden flex items-center gap-1.5">
-        <n-dropdown trigger="click" :options="uploadOptions" @select="handleUploadMenu">
-          <n-button circle quaternary size="small" aria-label="上传图片">
-            <template #icon><n-icon><UploadIcon /></n-icon></template>
-          </n-button>
-        </n-dropdown>
         <n-button circle quaternary size="small" @click="themeStore.toggleTheme" aria-label="切换主题">
           <template #icon>
             <n-icon>
@@ -156,9 +116,6 @@ function handleLogout() {
           </n-button>
         </n-dropdown>
       </div>
-
-      <input ref="fileInputRef" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
-      <input ref="folderInputRef" type="file" webkitdirectory directory multiple class="hidden" @change="handleFileSelect" />
     </n-layout-header>
 
     <n-layout-content

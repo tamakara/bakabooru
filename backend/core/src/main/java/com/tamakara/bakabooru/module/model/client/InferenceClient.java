@@ -3,15 +3,18 @@ package com.tamakara.bakabooru.module.model.client;
 import com.tamakara.bakabooru.config.InferenceProperties;
 import org.springframework.core.ParameterizedTypeReference;
 import org.springframework.core.io.ByteArrayResource;
+import org.springframework.http.HttpHeaders;
 import org.springframework.http.MediaType;
-import org.springframework.http.client.SimpleClientHttpRequestFactory;
+import org.springframework.http.client.JdkClientHttpRequestFactory;
 import org.springframework.stereotype.Component;
 import org.springframework.util.LinkedMultiValueMap;
 import org.springframework.util.MultiValueMap;
 import org.springframework.web.client.RestClient;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.multipart.MultipartFile;
 
 import java.io.IOException;
+import java.net.http.HttpClient;
 import java.time.Duration;
 import java.util.HashMap;
 import java.util.List;
@@ -30,11 +33,15 @@ public class InferenceClient {
     }
 
     private RestClient buildClient(String baseUrl, int readTimeoutMs) {
-        SimpleClientHttpRequestFactory factory = new SimpleClientHttpRequestFactory();
-        factory.setConnectTimeout(Duration.ofSeconds(5));
+        HttpClient httpClient = HttpClient.newBuilder()
+                .version(HttpClient.Version.HTTP_1_1)
+                .connectTimeout(Duration.ofSeconds(5))
+                .build();
+        JdkClientHttpRequestFactory factory = new JdkClientHttpRequestFactory(httpClient);
         factory.setReadTimeout(Duration.ofMillis(readTimeoutMs));
         return RestClient.builder()
                 .baseUrl(baseUrl)
+                .defaultHeader(HttpHeaders.ACCEPT, MediaType.APPLICATION_JSON_VALUE)
                 .requestFactory(factory)
                 .build();
     }
@@ -97,10 +104,20 @@ public class InferenceClient {
     }
 
     public EmbeddingResponse encodeText(String query, String modelId) {
+        Map<String, String> payload = Map.of("query", query, "model_id", modelId);
+        try {
+            return postEncodeText(payload);
+        } catch (RestClientException firstFailure) {
+            // Pure idempotent read-only inference: retry once on transient connection resets.
+            return postEncodeText(payload);
+        }
+    }
+
+    private EmbeddingResponse postEncodeText(Map<String, String> payload) {
         return searchClient.post()
                 .uri("/v1/embeddings/text")
                 .contentType(MediaType.APPLICATION_JSON)
-                .body(Map.of("query", query, "model_id", modelId))
+                .body(payload)
                 .retrieve()
                 .body(EmbeddingResponse.class);
     }
