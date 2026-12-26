@@ -6,8 +6,8 @@ import type { HardFilterParams, ImageOrientation } from '../api/search'
 export type GalleryStatusFilter = 'NORMAL' | 'ANALYZING' | 'ERROR' | null
 export type GallerySortBy = 'similarity' | 'createdAt' | 'viewCount' | 'title' | 'random'
 export type GallerySortDirection = 'ASC' | 'DESC'
-export type FileSizePresetKey = 'lt_500k' | '500k_2m' | '2m_10m' | 'gt_10m' | null
-export type ResolutionPresetKey = 'lt_1080' | '1080_2k' | '2k_4k' | 'gte_4k' | null
+export type FileSizePresetKey = 'lt_100k' | '100k_500k' | '500k_2m' | '2m_10m' | 'gt_10m' | null
+export type ResolutionPresetKey = 'lt_720' | '720_1080' | '1080_2k' | '2k_4k' | 'gte_4k' | null
 
 export const FILE_SIZE_OPTIONS: Array<{
   label: string
@@ -15,7 +15,8 @@ export const FILE_SIZE_OPTIONS: Array<{
   minSize?: number
   maxSize?: number
 }> = [
-  { label: '< 500 KB', value: 'lt_500k', maxSize: 500 * 1024 },
+  { label: '极小 (< 100 KB)', value: 'lt_100k', maxSize: 100 * 1024 },
+  { label: '100 KB - 500 KB', value: '100k_500k', minSize: 100 * 1024, maxSize: 500 * 1024 },
   { label: '500 KB - 2 MB', value: '500k_2m', minSize: 500 * 1024, maxSize: 2 * 1024 * 1024 },
   { label: '2 MB - 10 MB', value: '2m_10m', minSize: 2 * 1024 * 1024, maxSize: 10 * 1024 * 1024 },
   { label: '> 10 MB', value: 'gt_10m', minSize: 10 * 1024 * 1024 },
@@ -27,7 +28,8 @@ export const RESOLUTION_OPTIONS: Array<{
   minLongEdge?: number
   maxLongEdge?: number
 }> = [
-  { label: '小图 (< 1080px)', value: 'lt_1080', maxLongEdge: 1080 },
+  { label: '极小 (< 720px)', value: 'lt_720', maxLongEdge: 720 },
+  { label: '小图 (720px - 1080px)', value: '720_1080', minLongEdge: 720, maxLongEdge: 1080 },
   { label: '高清 (1080px - 2K)', value: '1080_2k', minLongEdge: 1080, maxLongEdge: 2560 },
   { label: '2K (2560px - 4K)', value: '2k_4k', minLongEdge: 2560, maxLongEdge: 3840 },
   { label: '4K 及以上 (≥ 3840px)', value: 'gte_4k', minLongEdge: 3840 },
