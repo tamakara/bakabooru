@@ -296,11 +296,11 @@ function handleReset() {
                     closable
                     :bordered="false"
                     :type="token.startsWith('-') ? 'error' : 'success'"
-                    class="cursor-pointer select-none max-w-full"
+                    class="cursor-pointer select-none max-w-full !h-auto py-0.5"
                     @click="galleryStore.toggleTagExclude(token)"
                     @close="galleryStore.removeTag(token)"
                   >
-                    <span class="truncate block max-w-[195px]">{{ token }}</span>
+                    <span class="truncate block max-w-[195px] leading-[1.4]">{{ token }}</span>
                   </n-tag>
                 </template>
                 {{ token.startsWith('-') ? '排除该标签（点击切换为包含）' : '包含该标签（点击切换为排除）' }}

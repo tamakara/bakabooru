@@ -35,7 +35,7 @@ import {
 } from '@vicons/ionicons5'
 import SearchSider from '../components/gallery/SearchSider.vue'
 import ImageDetail from '../components/gallery/ImageDetail.vue'
-import { searchApi } from '../api/search'
+import { searchApi, type SearchResult } from '../api/search'
 import { imagesApi, type ImageDto, type ImageThumbnailDto } from '../api/images'
 import { analysisApi } from '../api/analysis'
 import { extractErrorMessage } from '../api/client'
@@ -75,8 +75,13 @@ const page = computed({
 const { data, isLoading, isError, error, refetch } = useQuery({
   queryKey: ['gallery', activeQuery, page],
   retry: false,
+  staleTime: Infinity,
+  refetchOnMount: false,
   refetchOnWindowFocus: false,
+  refetchOnReconnect: false,
   refetchInterval: (query) => {
+    const q = activeQuery.value
+    if (q.kind === 'TEXT' && q.form.sortBy === 'viewCount') return false
     const list = query.state.data?.content ?? []
     return list.some((img) => img.status === 'ANALYZING') ? 2000 : false
   },
@@ -417,6 +422,29 @@ function handlePrevDetail() {
 function handleNextDetail() {
   if (hasNextDetail.value) openDetail(images.value[currentDetailIndex.value + 1]!.id)
 }
+
+function handleDetailUpdated(updated: ImageDto) {
+  queryClient.setQueryData<SearchResult<ImageThumbnailDto>>(['gallery', activeQuery.value, page.value], (old) => {
+    if (!old) return old
+    return {
+      ...old,
+      content: old.content.map((item) =>
+        item.id === updated.id
+          ? {
+              ...item,
+              title: updated.title,
+              status: updated.status,
+              indexedModelIds: updated.indexedModelIds,
+            }
+          : item
+      ),
+    }
+  })
+}
+
+function handleDetailDeleted() {
+  refetch()
+}
 </script>
 
 <template>
@@ -464,10 +492,10 @@ function handleNextDetail() {
             </div>
             <div v-else-if="hasActiveTextFilter && activeQuery.kind === 'TEXT'" class="flex items-center gap-1.5 min-w-0 overflow-hidden">
               <n-tag v-if="activeQuery.form.query.trim()" size="small" :bordered="false" type="info" class="min-w-0 max-w-[140px] sm:max-w-[180px]">
-                <span class="truncate block">{{ activeQuery.form.query.trim() }}</span>
+                <span class="truncate block leading-[1.4]">{{ activeQuery.form.query.trim() }}</span>
               </n-tag>
               <n-tag v-if="activeQuery.form.filename.trim()" size="small" :bordered="false" class="hidden sm:inline-flex min-w-0 max-w-[140px]">
-                <span class="truncate block">文件名：{{ activeQuery.form.filename.trim() }}</span>
+                <span class="truncate block leading-[1.4]">文件名：{{ activeQuery.form.filename.trim() }}</span>
               </n-tag>
               <n-tag v-if="activeQuery.form.tags.length" size="small" :bordered="false" type="success" class="hidden sm:inline-flex shrink-0">
                 标签 {{ activeQuery.form.tags.length }} 项
@@ -632,7 +660,8 @@ function handleNextDetail() {
       @next="handleNextDetail"
       @find-similar="handleFindSimilar"
       @search-tag="handleSearchByTag"
-      @refresh="refetch"
+      @updated="handleDetailUpdated"
+      @deleted="handleDetailDeleted"
     />
 
     <n-dropdown

@@ -46,7 +46,8 @@ const props = defineProps<{
 const emit = defineEmits<{
   (e: 'update:show', value: boolean): void
   (e: 'update:image', value: ImageDto | null): void
-  (e: 'refresh'): void
+  (e: 'updated', image: ImageDto): void
+  (e: 'deleted', imageId: number): void
   (e: 'find-similar', image: ImageDto): void
   (e: 'search-tag', tagName: string): void
   (e: 'prev'): void
@@ -188,7 +189,7 @@ async function saveTitle() {
   try {
     const updated = await imagesApi.updateTitle(props.image.id, newName.value.trim())
     emit('update:image', updated)
-    emit('refresh')
+    emit('updated', updated)
     editingName.value = false
     message.success('标题已更新')
   } catch (err) {
@@ -220,7 +221,7 @@ async function handleAddTag() {
   try {
     const updated = await imagesApi.addTag(props.image.id, { name: newTagName.value.trim() })
     emit('update:image', updated)
-    emit('refresh')
+    emit('updated', updated)
     newTagName.value = ''
     tagSearchOptions.value = []
   } catch (err) {
@@ -235,7 +236,7 @@ async function handleRemoveTag(tag: ImageTagDto) {
   try {
     const updated = await imagesApi.removeTag(props.image.id, tag.id)
     emit('update:image', updated)
-    emit('refresh')
+    emit('updated', updated)
   } catch (err) {
     message.error(extractErrorMessage(err, '移除标签失败'))
   }
@@ -272,7 +273,9 @@ async function handleRecompute(kind: 'tags' | 'vectors') {
     if (kind === 'tags') await analysisApi.enqueueTags(props.image.id)
     else await analysisApi.enqueueVectors(props.image.id)
     message.success(kind === 'tags' ? '标签重算任务已提交' : '向量重算任务已提交')
-    emit('refresh')
+    const updated: ImageDto = { ...props.image, status: 'ANALYZING', analysisError: null }
+    emit('update:image', updated)
+    emit('updated', updated)
   } catch (err) {
     message.error(extractErrorMessage(err, '提交分析任务失败'))
   } finally {
@@ -282,11 +285,12 @@ async function handleRecompute(kind: 'tags' | 'vectors') {
 
 async function handleDelete() {
   if (!props.image) return
+  const deletedId = props.image.id
   try {
-    await imagesApi.delete(props.image.id)
+    await imagesApi.delete(deletedId)
     message.success('删除成功')
     emit('update:show', false)
-    emit('refresh')
+    emit('deleted', deletedId)
   } catch (err) {
     message.error(extractErrorMessage(err, '删除失败'))
   }
