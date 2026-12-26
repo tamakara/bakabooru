@@ -146,7 +146,7 @@ public class HybridSearchRepository {
                 LIMIT :limit OFFSET :offset
                 """.formatted(
                 String.join(" AND ", predicates),
-                buildSearchOrderBy("s.score DESC, i.id DESC", sortProperty, sortDirection, randomSeed)
+                buildSearchOrderBy("s.score DESC, i.id DESC", "s.score ASC, i.id ASC", sortProperty, sortDirection, randomSeed)
         );
 
         return jdbcTemplate.query(sql, params, rowMapper());
@@ -213,7 +213,7 @@ public class HybridSearchRepository {
                 idx.modelPredicate(),
                 idx.distanceExpr(),
                 String.join(" AND ", predicates),
-                buildSearchOrderBy("vc.distance ASC, i.id ASC", sortProperty, sortDirection, randomSeed)
+                buildSearchOrderBy("vc.distance ASC, i.id ASC", "vc.distance DESC, i.id DESC", sortProperty, sortDirection, randomSeed)
         );
 
         return jdbcTemplate.query(sql, params, rowMapper());
@@ -340,7 +340,7 @@ public class HybridSearchRepository {
                 hardWhere,
                 distanceGuard,
                 hardWhere,
-                buildSearchOrderBy("f.score DESC, i.id DESC", sortProperty, sortDirection, randomSeed)
+                buildSearchOrderBy("f.score DESC, i.id DESC", "f.score ASC, i.id ASC", sortProperty, sortDirection, randomSeed)
         );
 
         return jdbcTemplate.query(sql, params, rowMapper());
@@ -456,7 +456,8 @@ public class HybridSearchRepository {
     }
 
     private String buildSearchOrderBy(
-            String relevanceOrderExpr,
+            String descOrderExpr,
+            String ascOrderExpr,
             String sortProperty,
             String sortDirection,
             String randomSeed
@@ -464,7 +465,7 @@ public class HybridSearchRepository {
         if (!StringUtils.hasText(sortProperty)
                 || "similarity".equalsIgnoreCase(sortProperty)
                 || "relevance".equalsIgnoreCase(sortProperty)) {
-            return "ORDER BY " + relevanceOrderExpr;
+            return "ORDER BY " + ("ASC".equalsIgnoreCase(sortDirection) ? ascOrderExpr : descOrderExpr);
         }
         return buildBrowseOrderBy(sortProperty, sortDirection, randomSeed);
     }

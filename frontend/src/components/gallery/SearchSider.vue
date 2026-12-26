@@ -184,10 +184,11 @@ function handleReset() {
                 size="small"
               />
               <n-radio-group
-                v-model:value="galleryStore.sortDirection"
+                :value="galleryStore.sortBy === 'random' ? null : galleryStore.sortDirection"
                 size="small"
                 class="radio-group-full"
-                :disabled="galleryStore.sortBy === 'similarity' || galleryStore.sortBy === 'random'"
+                :disabled="galleryStore.sortBy === 'random'"
+                @update:value="(v) => { if (v) galleryStore.sortDirection = v }"
               >
                 <n-radio-button value="ASC">升序</n-radio-button>
                 <n-radio-button value="DESC">降序</n-radio-button>
