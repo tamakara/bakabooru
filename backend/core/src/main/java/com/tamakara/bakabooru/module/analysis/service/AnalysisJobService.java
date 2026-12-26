@@ -1,6 +1,7 @@
 package com.tamakara.bakabooru.module.analysis.service;
 
 import com.tamakara.bakabooru.module.analysis.dto.AnalysisQueueSummaryDto;
+import com.tamakara.bakabooru.module.analysis.dto.ModelJobsResponseDto;
 import com.tamakara.bakabooru.module.analysis.entity.AnalysisJob;
 import com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus;
 import com.tamakara.bakabooru.module.analysis.repository.AnalysisJobRepository;
@@ -8,7 +9,9 @@ import com.tamakara.bakabooru.module.image.entity.Image;
 import com.tamakara.bakabooru.module.image.entity.ImageEmbedding;
 import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.setting.service.SettingService;
+import com.tamakara.bakabooru.module.storage.service.MediaService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.data.domain.PageRequest;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
@@ -27,6 +30,7 @@ public class AnalysisJobService {
     private final AnalysisJobRepository jobRepository;
     private final ImageRepository imageRepository;
     private final SettingService settingService;
+    private final MediaService mediaService;
 
     @Transactional
     public void enqueueActiveModels(Image image) {
@@ -123,39 +127,99 @@ public class AnalysisJobService {
     }
 
     @Transactional
-    public int retryAllFailed() {
-        List<AnalysisJob> failed = jobRepository.findByStatus(AnalysisJobStatus.FAILED);
+    public int retryAllFailed(String modelId) {
+        List<AnalysisJob> failed = StringUtils.hasText(modelId)
+                ? jobRepository.findByModelIdAndStatus(modelId.trim(), AnalysisJobStatus.FAILED)
+                : jobRepository.findByStatus(AnalysisJobStatus.FAILED);
         Instant now = Instant.now();
         int retried = 0;
         for (AnalysisJob job : failed) {
-            if (jobRepository.findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
-                    job.getImage().getId(), job.getCapability(), job.getModelId(), ACTIVE_STATUSES).isPresent()) {
-                continue;
+            if (requeueJob(job, now)) {
+                retried++;
             }
-            job.setStatus(AnalysisJobStatus.PENDING);
-            job.setAttempts(0);
-            job.setNextRetryAt(now);
-            job.setLockedBy(null);
-            job.setLockedUntil(null);
-            job.setErrorMessage(null);
-            job.setCompletedAt(null);
-            job.setUpdatedAt(now);
-            jobRepository.save(job);
-            Image image = job.getImage();
-            image.setStatus("ANALYZING");
-            image.setAnalysisError(null);
-            imageRepository.save(image);
-            retried++;
         }
         return retried;
     }
 
     @Transactional
-    public int clearFailed() {
-        List<AnalysisJob> failed = jobRepository.findByStatus(AnalysisJobStatus.FAILED);
+    public boolean retryJob(Long jobId) {
+        AnalysisJob job = jobRepository.findById(jobId)
+                .orElseThrow(() -> new NoSuchElementException("任务不存在: " + jobId));
+        return requeueJob(job, Instant.now());
+    }
+
+    private boolean requeueJob(AnalysisJob job, Instant now) {
+        if (jobRepository.findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
+                job.getImage().getId(), job.getCapability(), job.getModelId(), ACTIVE_STATUSES).isPresent()) {
+            return false;
+        }
+        job.setStatus(AnalysisJobStatus.PENDING);
+        job.setAttempts(0);
+        job.setNextRetryAt(now);
+        job.setLockedBy(null);
+        job.setLockedUntil(null);
+        job.setErrorMessage(null);
+        job.setCompletedAt(null);
+        job.setUpdatedAt(now);
+        jobRepository.save(job);
+        Image image = job.getImage();
+        image.setStatus("ANALYZING");
+        image.setAnalysisError(null);
+        imageRepository.save(image);
+        return true;
+    }
+
+    @Transactional
+    public int clearFailed(String modelId) {
+        List<AnalysisJob> failed = StringUtils.hasText(modelId)
+                ? jobRepository.findByModelIdAndStatus(modelId.trim(), AnalysisJobStatus.FAILED)
+                : jobRepository.findByStatus(AnalysisJobStatus.FAILED);
         int count = failed.size();
         jobRepository.deleteAll(failed);
         return count;
+    }
+
+    @Transactional(readOnly = true)
+    public ModelJobsResponseDto listJobsByModel(String modelId, String statusFilter, int limit) {
+        String safeModel = modelId == null ? "" : modelId.trim();
+        int safeLimit = Math.min(Math.max(1, limit), 100);
+        AnalysisJobStatus parsedStatus = null;
+        if (StringUtils.hasText(statusFilter) && !"ALL".equalsIgnoreCase(statusFilter.trim())) {
+            try {
+                parsedStatus = AnalysisJobStatus.valueOf(statusFilter.trim().toUpperCase());
+            } catch (IllegalArgumentException ignored) {
+                parsedStatus = null;
+            }
+        }
+
+        long pending = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.PENDING);
+        long running = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.RUNNING);
+        long succeeded = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.COMPLETED);
+        long failed = jobRepository.countByModelIdAndStatus(safeModel, AnalysisJobStatus.FAILED);
+
+        List<ModelJobsResponseDto.JobItemDto> items = jobRepository
+                .findRecentByModelId(safeModel, parsedStatus, PageRequest.of(0, safeLimit))
+                .stream()
+                .map(j -> {
+                    Image img = j.getImage();
+                    return new ModelJobsResponseDto.JobItemDto(
+                            j.getId(),
+                            img.getId(),
+                            img.getTitle(),
+                            mediaService.buildThumbnailUrl(img.getHash()),
+                            j.getCapability(),
+                            j.getModelId(),
+                            j.getStatus().name(),
+                            j.getAttempts(),
+                            j.getErrorMessage(),
+                            j.getCreatedAt(),
+                            j.getUpdatedAt(),
+                            j.getCompletedAt()
+                    );
+                })
+                .toList();
+
+        return new ModelJobsResponseDto(safeModel, pending, running, succeeded, failed, items);
     }
 
     @Transactional(readOnly = true)

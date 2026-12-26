@@ -39,7 +39,7 @@ class HybridSearchRepositoryTest {
 
     @Test
     void searchKeywordFormatsTrigramOperatorCleanly() {
-        repository.searchKeyword("夕阳", Set.of(), Set.of(), null, 25, 0);
+        repository.searchKeyword("夕阳", HybridSearchRepository.HardFilterCriteria.empty(), 25, 0);
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
         verify(jdbcTemplate).query(sqlCaptor.capture(), any(MapSqlParameterSource.class), any(RowMapper.class));
@@ -51,9 +51,12 @@ class HybridSearchRepositoryTest {
 
     @Test
     void searchHybridRrfFormatsTrigramAndHnswPredicatesCleanly() {
+        var filter = new HybridSearchRepository.HardFilterCriteria(
+                Set.of(), Set.of(), "NORMAL", 512000L, 2097152L, 1920, null, Set.of("LANDSCAPE", "SQUARE")
+        );
         repository.searchHybridRrf(
                 "海边", List.of(0.1f, 0.2f), "siglip2-base-patch16-224", 768,
-                Set.of(), Set.of(), null, 0.8, 25, 0
+                filter, 0.8, 25, 0
         );
 
         ArgumentCaptor<String> sqlCaptor = ArgumentCaptor.forClass(String.class);
@@ -62,6 +65,10 @@ class HybridSearchRepositoryTest {
                 .contains("LOWER(t.name) % :queryLower")
                 .contains("ev.embedding::vector(768)")
                 .contains("ev.model_id = 'siglip2-base-patch16-224'")
+                .contains("i.size >= :minSize")
+                .contains("i.size < :maxSize")
+                .contains("GREATEST(i.width, i.height) >= :minLongEdge")
+                .contains("i.width > i.height * 1.05")
                 .doesNotContain("%%");
     }
 }

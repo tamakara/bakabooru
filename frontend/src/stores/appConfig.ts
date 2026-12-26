@@ -4,6 +4,7 @@ import { authApi } from '../api/auth'
 
 export const useAppConfigStore = defineStore('appConfig', () => {
   const siteTitle = ref('智能数字资产管理系统')
+  const backendReachable = ref(false)
   const initialized = ref(true)
   const passwordSet = ref(false)
   const systemReady = ref(false)
@@ -11,6 +12,7 @@ export const useAppConfigStore = defineStore('appConfig', () => {
   async function refreshStatus() {
     try {
       const status = await authApi.status()
+      backendReachable.value = true
       initialized.value = status.initialized
       passwordSet.value = status.passwordSet
       systemReady.value = Boolean(status.systemReady)
@@ -20,6 +22,7 @@ export const useAppConfigStore = defineStore('appConfig', () => {
       }
       return status
     } catch {
+      backendReachable.value = false
       return null
     }
   }
@@ -33,5 +36,14 @@ export const useAppConfigStore = defineStore('appConfig', () => {
     systemReady.value = ready
   }
 
-  return { siteTitle, initialized, passwordSet, systemReady, refreshStatus, setSiteTitle, setSystemReady }
+  return {
+    siteTitle,
+    backendReachable,
+    initialized,
+    passwordSet,
+    systemReady,
+    refreshStatus,
+    setSiteTitle,
+    setSystemReady,
+  }
 })

@@ -45,17 +45,21 @@ public class SearchService {
         int offset = page * size;
         int fetchLimit = size + 1;
 
-        Set<String> positiveTags = new HashSet<>();
-        Set<String> negativeTags = new HashSet<>();
-        parseTags(request.getTags(), positiveTags, negativeTags);
+        HybridSearchRepository.HardFilterCriteria filter = buildFilter(
+                request.getTags(),
+                request.getStatus(),
+                request.getMinSize(),
+                request.getMaxSize(),
+                request.getMinLongEdge(),
+                request.getMaxLongEdge(),
+                request.getOrientations()
+        );
 
         String query = request.getQuery() == null ? "" : request.getQuery().trim();
         if (!StringUtils.hasText(query)) {
             String[] sort = parseSort(request.getSort());
             List<ImageThumbnailDto> rows = searchRepository.browse(
-                    positiveTags, negativeTags, request.getStatus(),
-                    sort[0], sort[1], request.getRandomSeed(),
-                    fetchLimit, offset
+                    filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
             );
             return buildResult(rows, page, size, "BROWSE", false, null, start);
         }
@@ -65,17 +69,13 @@ public class SearchService {
                 : "HYBRID";
 
         if ("KEYWORD".equals(requestedMode)) {
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
-                    query, positiveTags, negativeTags, request.getStatus(), fetchLimit, offset
-            );
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
             return buildResult(rows, page, size, "KEYWORD", false, null, start);
         }
 
         String activeModel = settingService.getActiveEmbeddingId();
         if (!StringUtils.hasText(activeModel)) {
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
-                    query, positiveTags, negativeTags, request.getStatus(), fetchLimit, offset
-            );
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
             return buildResult(rows, page, size, "KEYWORD", true, "尚未启用语义模型，已自动切换为关键词/标签检索", start);
         }
 
@@ -84,9 +84,7 @@ public class SearchService {
             vector = getOrComputeTextEmbedding(query, activeModel);
         } catch (Exception ex) {
             log.warn("Semantic embedding failed for query '{}', degrading to keyword search: {}", query, ex.getMessage());
-            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
-                    query, positiveTags, negativeTags, request.getStatus(), fetchLimit, offset
-            );
+            List<ImageThumbnailDto> rows = searchRepository.searchKeyword(query, filter, fetchLimit, offset);
             return buildResult(rows, page, size, "KEYWORD", true, "语义推理服务暂不可用，已自动降级为关键词/标签检索", start);
         }
 
@@ -94,10 +92,8 @@ public class SearchService {
         Double maxDistance = toMaxDistance(request.getThreshold());
 
         List<ImageThumbnailDto> rows = "SEMANTIC".equals(requestedMode)
-                ? searchRepository.searchSemantic(vector, activeModel, dim, positiveTags, negativeTags,
-                        request.getStatus(), maxDistance, null, fetchLimit, offset)
-                : searchRepository.searchHybridRrf(query, vector, activeModel, dim, positiveTags, negativeTags,
-                        request.getStatus(), maxDistance, fetchLimit, offset);
+                ? searchRepository.searchSemantic(vector, activeModel, dim, filter, maxDistance, null, fetchLimit, offset)
+                : searchRepository.searchHybridRrf(query, vector, activeModel, dim, filter, maxDistance, fetchLimit, offset);
 
         return buildResult(rows, page, size, requestedMode, false, null, start);
     }
@@ -107,6 +103,11 @@ public class SearchService {
             Double threshold,
             String tags,
             String status,
+            Long minSize,
+            Long maxSize,
+            Integer minLongEdge,
+            Integer maxLongEdge,
+            List<String> orientations,
             Integer page,
             Integer size
     ) throws IOException {
@@ -126,12 +127,12 @@ public class SearchService {
         List<Float> vector = resp.embedding().stream().map(Double::floatValue).toList();
         Integer dim = modelService.dimensionOf(activeModel);
 
-        Set<String> positiveTags = new HashSet<>();
-        Set<String> negativeTags = new HashSet<>();
-        parseTags(tags, positiveTags, negativeTags);
+        HybridSearchRepository.HardFilterCriteria filter = buildFilter(
+                tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations
+        );
 
         List<ImageThumbnailDto> rows = searchRepository.searchSemantic(
-                vector, activeModel, dim, positiveTags, negativeTags, status,
+                vector, activeModel, dim, filter,
                 toMaxDistance(threshold), null, safeSize + 1, safePage * safeSize
         );
         return buildResult(rows, safePage, safeSize, "IMAGE", false, null, start);
@@ -155,7 +156,7 @@ public class SearchService {
         Integer dim = modelService.dimensionOf(activeModel);
 
         List<ImageThumbnailDto> rows = searchRepository.searchSemantic(
-                vector, activeModel, dim, Set.of(), Set.of(), null,
+                vector, activeModel, dim, HybridSearchRepository.HardFilterCriteria.empty(),
                 toMaxDistance(threshold), imageId, safeSize + 1, safePage * safeSize
         );
         return buildResult(rows, safePage, safeSize, "SIMILAR", false, null, start);
@@ -204,6 +205,24 @@ public class SearchService {
         String prop = parts.length > 0 && StringUtils.hasText(parts[0]) ? parts[0].trim() : "createdAt";
         String dir = parts.length > 1 && "ASC".equalsIgnoreCase(parts[1].trim()) ? "ASC" : "DESC";
         return new String[]{prop, dir};
+    }
+
+    private HybridSearchRepository.HardFilterCriteria buildFilter(
+            String tags,
+            String status,
+            Long minSize,
+            Long maxSize,
+            Integer minLongEdge,
+            Integer maxLongEdge,
+            List<String> orientations
+    ) {
+        Set<String> positiveTags = new HashSet<>();
+        Set<String> negativeTags = new HashSet<>();
+        parseTags(tags, positiveTags, negativeTags);
+        Set<String> oriSet = orientations == null ? Set.of() : new LinkedHashSet<>(orientations);
+        return new HybridSearchRepository.HardFilterCriteria(
+                positiveTags, negativeTags, status, minSize, maxSize, minLongEdge, maxLongEdge, oriSet
+        );
     }
 
     private void parseTags(String raw, Set<String> positive, Set<String> negative) {

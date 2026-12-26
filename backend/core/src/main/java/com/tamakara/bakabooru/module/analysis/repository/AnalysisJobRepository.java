@@ -27,6 +27,30 @@ public interface AnalysisJobRepository extends JpaRepository<AnalysisJob, Long> 
 
     List<AnalysisJob> findByStatus(AnalysisJobStatus status);
 
+    List<AnalysisJob> findByModelIdAndStatus(String modelId, AnalysisJobStatus status);
+
+    long countByModelIdAndStatus(String modelId, AnalysisJobStatus status);
+
+    @Query("""
+            SELECT j FROM AnalysisJob j
+            JOIN FETCH j.image
+            WHERE j.modelId = :modelId
+              AND (:status IS NULL OR j.status = :status)
+            ORDER BY
+              CASE j.status
+                WHEN com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus.RUNNING THEN 0
+                WHEN com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus.PENDING THEN 1
+                WHEN com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus.FAILED THEN 2
+                ELSE 3
+              END ASC,
+              j.updatedAt DESC
+            """)
+    List<AnalysisJob> findRecentByModelId(
+            @Param("modelId") String modelId,
+            @Param("status") AnalysisJobStatus status,
+            org.springframework.data.domain.Pageable pageable
+    );
+
     Optional<AnalysisJob> findFirstByImageIdAndCapabilityAndModelIdAndStatusIn(
             Long imageId, String capability, String modelId, List<AnalysisJobStatus> statuses
     );

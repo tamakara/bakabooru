@@ -2,6 +2,8 @@ package com.tamakara.bakabooru.module.search.dto;
 
 import lombok.Data;
 
+import java.util.List;
+
 @Data
 public class SearchRequestDto {
     /** Unified omnibar query (natural language, filename, or keyword). */
@@ -15,6 +17,17 @@ public class SearchRequestDto {
 
     /** Optional status filter: NORMAL | ANALYZING | ERROR */
     private String status;
+
+    /** Optional file size range in bytes (minSize inclusive, maxSize exclusive). */
+    private Long minSize;
+    private Long maxSize;
+
+    /** Optional resolution long-edge range in pixels (minLongEdge inclusive, maxLongEdge exclusive). */
+    private Integer minLongEdge;
+    private Integer maxLongEdge;
+
+    /** Optional image orientations: LANDSCAPE | PORTRAIT | SQUARE */
+    private List<String> orientations;
 
     /** createdAt | viewCount | title | random | relevance */
     private String sort = "createdAt,DESC";

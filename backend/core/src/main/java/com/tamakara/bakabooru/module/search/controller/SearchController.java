@@ -28,10 +28,17 @@ public class SearchController {
             @RequestParam(required = false, defaultValue = "0.0") Double threshold,
             @RequestParam(required = false) String tags,
             @RequestParam(required = false) String status,
+            @RequestParam(required = false) Long minSize,
+            @RequestParam(required = false) Long maxSize,
+            @RequestParam(required = false) Integer minLongEdge,
+            @RequestParam(required = false) Integer maxLongEdge,
+            @RequestParam(required = false) java.util.List<String> orientations,
             @RequestParam(required = false, defaultValue = "0") Integer page,
             @RequestParam(required = false, defaultValue = "24") Integer size
     ) throws IOException {
-        return searchService.searchByImage(file, threshold, tags, status, page, size);
+        return searchService.searchByImage(
+                file, threshold, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations, page, size
+        );
     }
 
     @GetMapping("/similar/{imageId}")

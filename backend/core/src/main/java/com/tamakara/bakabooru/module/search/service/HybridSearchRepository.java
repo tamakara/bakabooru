@@ -33,10 +33,23 @@ public class HybridSearchRepository {
     private final NamedParameterJdbcTemplate jdbcTemplate;
     private final MediaService mediaService;
 
-    public List<ImageThumbnailDto> browse(
+    public record HardFilterCriteria(
             Set<String> positiveTags,
             Set<String> negativeTags,
             String status,
+            Long minSize,
+            Long maxSize,
+            Integer minLongEdge,
+            Integer maxLongEdge,
+            Set<String> orientations
+    ) {
+        public static HardFilterCriteria empty() {
+            return new HardFilterCriteria(Set.of(), Set.of(), null, null, null, null, null, Set.of());
+        }
+    }
+
+    public List<ImageThumbnailDto> browse(
+            HardFilterCriteria filter,
             String sortProperty,
             String sortDirection,
             String randomSeed,
@@ -48,7 +61,7 @@ public class HybridSearchRepository {
                 .addValue("offset", offset);
         List<String> predicates = new ArrayList<>();
         predicates.add("1 = 1");
-        if (!applyHardFilters(positiveTags, negativeTags, status, predicates, params)) {
+        if (!applyHardFilters(filter, predicates, params)) {
             return List.of();
         }
 
@@ -68,9 +81,7 @@ public class HybridSearchRepository {
 
     public List<ImageThumbnailDto> searchKeyword(
             String query,
-            Set<String> positiveTags,
-            Set<String> negativeTags,
-            String status,
+            HardFilterCriteria filter,
             int limit,
             int offset
     ) {
@@ -79,7 +90,7 @@ public class HybridSearchRepository {
                 .addValue("offset", offset);
         List<String> predicates = new ArrayList<>();
         predicates.add("1 = 1");
-        if (!applyHardFilters(positiveTags, negativeTags, status, predicates, params)) {
+        if (!applyHardFilters(filter, predicates, params)) {
             return List.of();
         }
 
@@ -139,9 +150,7 @@ public class HybridSearchRepository {
             List<Float> queryVector,
             String modelId,
             Integer fixedDimension,
-            Set<String> positiveTags,
-            Set<String> negativeTags,
-            String status,
+            HardFilterCriteria filter,
             Double maxDistance,
             Long excludeImageId,
             int limit,
@@ -155,7 +164,7 @@ public class HybridSearchRepository {
 
         List<String> predicates = new ArrayList<>();
         predicates.add("1 = 1");
-        if (!applyHardFilters(positiveTags, negativeTags, status, predicates, params)) {
+        if (!applyHardFilters(filter, predicates, params)) {
             return List.of();
         }
         if (excludeImageId != null) {
@@ -200,9 +209,7 @@ public class HybridSearchRepository {
             List<Float> queryVector,
             String modelId,
             Integer fixedDimension,
-            Set<String> positiveTags,
-            Set<String> negativeTags,
-            String status,
+            HardFilterCriteria filter,
             Double maxDistance,
             int limit,
             int offset
@@ -222,7 +229,7 @@ public class HybridSearchRepository {
 
         List<String> predicates = new ArrayList<>();
         predicates.add("1 = 1");
-        if (!applyHardFilters(positiveTags, negativeTags, status, predicates, params)) {
+        if (!applyHardFilters(filter, predicates, params)) {
             return List.of();
         }
         String hardWhere = String.join(" AND ", predicates);
@@ -336,19 +343,53 @@ public class HybridSearchRepository {
     }
 
     private boolean applyHardFilters(
-            Set<String> positiveTags,
-            Set<String> negativeTags,
-            String status,
+            HardFilterCriteria filter,
             List<String> predicates,
             MapSqlParameterSource params
     ) {
-        if (StringUtils.hasText(status)) {
-            String norm = status.trim().toUpperCase();
+        if (filter == null) {
+            return true;
+        }
+        if (StringUtils.hasText(filter.status())) {
+            String norm = filter.status().trim().toUpperCase();
             if (VALID_STATUSES.contains(norm)) {
                 predicates.add("i.status = :imageStatus");
                 params.addValue("imageStatus", norm);
             }
         }
+        if (filter.minSize() != null && filter.minSize() > 0) {
+            predicates.add("i.size >= :minSize");
+            params.addValue("minSize", filter.minSize());
+        }
+        if (filter.maxSize() != null && filter.maxSize() > 0) {
+            predicates.add("i.size < :maxSize");
+            params.addValue("maxSize", filter.maxSize());
+        }
+        if (filter.minLongEdge() != null && filter.minLongEdge() > 0) {
+            predicates.add("GREATEST(i.width, i.height) >= :minLongEdge");
+            params.addValue("minLongEdge", filter.minLongEdge());
+        }
+        if (filter.maxLongEdge() != null && filter.maxLongEdge() > 0) {
+            predicates.add("GREATEST(i.width, i.height) < :maxLongEdge");
+            params.addValue("maxLongEdge", filter.maxLongEdge());
+        }
+        if (filter.orientations() != null && !filter.orientations().isEmpty()) {
+            List<String> oriClauses = new ArrayList<>();
+            for (String raw : filter.orientations()) {
+                if (raw == null) continue;
+                switch (raw.trim().toUpperCase()) {
+                    case "LANDSCAPE" -> oriClauses.add("i.width > i.height * 1.05");
+                    case "PORTRAIT" -> oriClauses.add("i.height > i.width * 1.05");
+                    case "SQUARE" -> oriClauses.add("ABS(i.width - i.height) <= GREATEST(i.width, i.height) * 0.05");
+                    default -> {
+                    }
+                }
+            }
+            if (!oriClauses.isEmpty() && oriClauses.size() < 3) {
+                predicates.add("(" + String.join(" OR ", oriClauses) + ")");
+            }
+        }
+        Set<String> positiveTags = filter.positiveTags();
         List<Long> positiveIds = resolveTagIds(positiveTags);
         if (positiveTags != null && !positiveTags.isEmpty() && positiveIds.size() != positiveTags.size()) {
             return false;
@@ -366,7 +407,7 @@ public class HybridSearchRepository {
             params.addValue("positiveTagIds", positiveIds);
             params.addValue("positiveTagCount", positiveIds.size());
         }
-        List<Long> negativeIds = resolveTagIds(negativeTags);
+        List<Long> negativeIds = resolveTagIds(filter.negativeTags());
         if (!negativeIds.isEmpty()) {
             predicates.add("""
                     NOT EXISTS (

@@ -1,6 +1,7 @@
 package com.tamakara.bakabooru.module.analysis.controller;
 
 import com.tamakara.bakabooru.module.analysis.dto.AnalysisQueueSummaryDto;
+import com.tamakara.bakabooru.module.analysis.dto.ModelJobsResponseDto;
 import com.tamakara.bakabooru.module.analysis.service.AnalysisJobService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.web.bind.annotation.*;
@@ -20,14 +21,28 @@ public class AnalysisController {
         return analysisJobService.getSummary();
     }
 
+    @GetMapping("/jobs")
+    public ModelJobsResponseDto listJobs(
+            @RequestParam String modelId,
+            @RequestParam(required = false) String status,
+            @RequestParam(required = false, defaultValue = "50") int limit
+    ) {
+        return analysisJobService.listJobsByModel(modelId, status, limit);
+    }
+
+    @PostMapping("/jobs/{jobId}/retry")
+    public Map<String, Object> retryJob(@PathVariable Long jobId) {
+        return Map.of("retried", analysisJobService.retryJob(jobId));
+    }
+
     @PostMapping("/retry-failed")
-    public Map<String, Object> retryFailed() {
-        return Map.of("retried", analysisJobService.retryAllFailed());
+    public Map<String, Object> retryFailed(@RequestParam(required = false) String modelId) {
+        return Map.of("retried", analysisJobService.retryAllFailed(modelId));
     }
 
     @DeleteMapping("/failed")
-    public Map<String, Object> clearFailed() {
-        return Map.of("cleared", analysisJobService.clearFailed());
+    public Map<String, Object> clearFailed(@RequestParam(required = false) String modelId) {
+        return Map.of("cleared", analysisJobService.clearFailed(modelId));
     }
 
     @PostMapping("/backfill-vectors")

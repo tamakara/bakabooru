@@ -17,10 +17,45 @@ export interface AnalysisQueueSummary {
   failedJobs: FailedJobItem[]
 }
 
+export interface ModelJobItem {
+  id: number
+  imageId: number
+  imageTitle: string
+  thumbnailUrl: string
+  capability: 'TAGS' | 'VECTORS'
+  modelId: string
+  status: 'PENDING' | 'RUNNING' | 'COMPLETED' | 'FAILED'
+  attempts: number
+  errorMessage: string | null
+  createdAt: string
+  updatedAt: string
+  completedAt: string | null
+}
+
+export interface ModelJobsResponse {
+  modelId: string
+  pendingCount: number
+  runningCount: number
+  succeededCount: number
+  failedCount: number
+  jobs: ModelJobItem[]
+}
+
 export const analysisApi = {
   summary: async () => (await apiClient.get<AnalysisQueueSummary>('/analysis/summary')).data,
-  retryFailed: async () => (await apiClient.post<{ retried: number }>('/analysis/retry-failed')).data,
-  clearFailed: async () => (await apiClient.delete<{ cleared: number }>('/analysis/failed')).data,
+  listJobs: async (modelId: string, status?: string, limit = 50) =>
+    (await apiClient.get<ModelJobsResponse>('/analysis/jobs', {
+      params: { modelId, ...(status && status !== 'ALL' ? { status } : {}), limit },
+    })).data,
+  retryJob: async (jobId: number) => (await apiClient.post<{ retried: boolean }>(`/analysis/jobs/${jobId}/retry`)).data,
+  retryFailed: async (modelId?: string) =>
+    (await apiClient.post<{ retried: number }>('/analysis/retry-failed', null, {
+      params: modelId ? { modelId } : undefined,
+    })).data,
+  clearFailed: async (modelId?: string) =>
+    (await apiClient.delete<{ cleared: number }>('/analysis/failed', {
+      params: modelId ? { modelId } : undefined,
+    })).data,
   backfillVectors: async (modelId?: string) =>
     (await apiClient.post<{ enqueued: number }>('/analysis/backfill-vectors', null, {
       params: modelId ? { modelId } : undefined,

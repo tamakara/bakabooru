@@ -6,6 +6,7 @@ const router = createRouter({
   routes: [
     { path: '/', redirect: '/gallery' },
     { path: '/gallery', name: 'gallery', component: () => import('../views/GalleryView.vue') },
+    { path: '/upload', name: 'upload', component: () => import('../views/UploadView.vue') },
     { path: '/models', name: 'models', component: () => import('../views/ModelsView.vue') },
     { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
@@ -17,9 +18,17 @@ let statusChecked = false
 
 router.beforeEach(async (to) => {
   const config = useAppConfigStore()
-  if (!statusChecked || !config.systemReady) {
+  if (!statusChecked || !config.backendReachable || !config.systemReady) {
     statusChecked = true
     await config.refreshStatus()
+  }
+
+  // While Nginx is up but Spring Boot core is still starting (502/503), stay on /boot
+  if (!config.backendReachable) {
+    if (to.name !== 'boot') {
+      return { name: 'boot' }
+    }
+    return true
   }
 
   const hasToken = !!localStorage.getItem('token')

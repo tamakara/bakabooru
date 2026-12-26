@@ -177,15 +177,16 @@ async function saveTitle() {
 }
 
 let tagTimer: ReturnType<typeof setTimeout> | null = null
-function handleTagSearch(val: string) {
+function handleTagSearch(val: string | null) {
   if (tagTimer) clearTimeout(tagTimer)
-  if (!val.trim()) {
+  const text = (val ?? '').trim()
+  if (!text) {
     tagSearchOptions.value = []
     return
   }
   tagTimer = setTimeout(async () => {
     try {
-      const list = await tagsApi.search(val.trim(), 12)
+      const list = await tagsApi.search(text, 12)
       tagSearchOptions.value = list.map((t) => ({ label: t.name, value: t.name }))
     } catch {
       tagSearchOptions.value = []

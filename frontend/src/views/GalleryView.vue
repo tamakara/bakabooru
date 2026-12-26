@@ -40,7 +40,7 @@ import { imagesApi, type ImageDto, type ImageThumbnailDto } from '../api/images'
 import { analysisApi } from '../api/analysis'
 import { extractErrorMessage } from '../api/client'
 import { useUploadStore } from '../stores/upload'
-import { useGalleryStore } from '../stores/gallery'
+import { buildHardFilterParams, useGalleryStore } from '../stores/gallery'
 
 const message = useMessage()
 const dialog = useDialog()
@@ -82,8 +82,7 @@ const { data, isLoading, isError, error, refetch } = useQuery({
       return searchApi.search({
         query: q.form.query.trim() || undefined,
         mode: 'HYBRID',
-        tags: q.form.tags.length ? q.form.tags.join(' ') : undefined,
-        status: q.form.status ?? undefined,
+        ...buildHardFilterParams(q.form),
         sort: `${q.form.sortBy},${q.form.sortDirection}`,
         randomSeed: q.randomSeed,
         page: page.value - 1,
@@ -96,8 +95,7 @@ const { data, isLoading, isError, error, refetch } = useQuery({
         q.threshold,
         page.value - 1,
         PAGE_SIZE,
-        q.tags.length ? q.tags.join(' ') : undefined,
-        q.status ?? undefined
+        buildHardFilterParams(q.form)
       )
     }
     return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, PAGE_SIZE)
@@ -153,7 +151,14 @@ const statusLabelMap: Record<string, string> = {
 const hasActiveTextFilter = computed(() => {
   if (activeQuery.value.kind !== 'TEXT') return false
   const f = activeQuery.value.form
-  return Boolean(f.query.trim() || f.tags.length > 0 || f.status)
+  return Boolean(
+    f.query.trim() ||
+      f.tags.length > 0 ||
+      f.status ||
+      f.sizePreset ||
+      f.resolutionPreset ||
+      (f.orientations.length > 0 && f.orientations.length < 3)
+  )
 })
 
 function handleReset() {
@@ -533,7 +538,7 @@ function handleNextDetail() {
         </div>
 
         <div v-else-if="images.length === 0" class="flex justify-center items-center h-full min-h-[260px]">
-          <n-empty description="未找到图片（可将图片拖入右下角上传列表，或点击右下角上传按钮）" />
+          <n-empty description="未找到图片，可前往顶部「上传」页面导入图片" />
         </div>
 
         <div

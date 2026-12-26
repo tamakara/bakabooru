@@ -2,12 +2,21 @@ import apiClient from './client'
 import type { ImageThumbnailDto } from './images'
 
 export type SearchMode = 'HYBRID' | 'SEMANTIC' | 'KEYWORD'
+export type ImageOrientation = 'LANDSCAPE' | 'PORTRAIT' | 'SQUARE'
 
-export interface SearchRequest {
-  query?: string
-  mode?: SearchMode
+export interface HardFilterParams {
   tags?: string
   status?: 'NORMAL' | 'ANALYZING' | 'ERROR'
+  minSize?: number
+  maxSize?: number
+  minLongEdge?: number
+  maxLongEdge?: number
+  orientations?: ImageOrientation[]
+}
+
+export interface SearchRequest extends HardFilterParams {
+  query?: string
+  mode?: SearchMode
   sort?: string
   randomSeed?: string
   threshold?: number
@@ -35,19 +44,24 @@ export const searchApi = {
     threshold: number,
     page: number,
     size: number,
-    tags?: string,
-    status?: 'NORMAL' | 'ANALYZING' | 'ERROR'
+    filters?: HardFilterParams
   ) => {
     const form = new FormData()
     form.append('file', file)
-    return (await apiClient.post<SearchResult<ImageThumbnailDto>>('/search/image', form, {
-      params: {
-        threshold,
-        page,
-        size,
-        ...(tags ? { tags } : {}),
-        ...(status ? { status } : {}),
-      },
+    const params = new URLSearchParams()
+    params.set('threshold', String(threshold))
+    params.set('page', String(page))
+    params.set('size', String(size))
+    if (filters?.tags) params.set('tags', filters.tags)
+    if (filters?.status) params.set('status', filters.status)
+    if (filters?.minSize != null) params.set('minSize', String(filters.minSize))
+    if (filters?.maxSize != null) params.set('maxSize', String(filters.maxSize))
+    if (filters?.minLongEdge != null) params.set('minLongEdge', String(filters.minLongEdge))
+    if (filters?.maxLongEdge != null) params.set('maxLongEdge', String(filters.maxLongEdge))
+    if (filters?.orientations?.length) {
+      for (const o of filters.orientations) params.append('orientations', o)
+    }
+    return (await apiClient.post<SearchResult<ImageThumbnailDto>>(`/search/image?${params.toString()}`, form, {
       headers: { 'Content-Type': 'multipart/form-data' },
     })).data
   },

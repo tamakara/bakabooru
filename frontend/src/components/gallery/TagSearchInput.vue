@@ -50,16 +50,17 @@ function handleSelect(selected: string | number) {
   tagOptions.value = []
 }
 
-function handleUpdateValue(value: string) {
-  draft.value = value
+function handleUpdateValue(value: string | null) {
+  const text = value ?? ''
+  draft.value = text
   if (debounceTimer) clearTimeout(debounceTimer)
 
-  if (!value || !value.trim()) {
+  if (!text.trim()) {
     tagOptions.value = []
     return
   }
 
-  const parts = value.split(/\s+/)
+  const parts = text.split(/\s+/)
   const lastWord = parts[parts.length - 1] || ''
   const isExclude = lastWord.startsWith('-')
   const query = isExclude ? lastWord.slice(1) : lastWord
@@ -125,7 +126,7 @@ function handleKeydown(e: KeyboardEvent) {
       size="small"
       type="primary"
       secondary
-      :disabled="!draft.trim()"
+      :disabled="!(draft || '').trim()"
       aria-label="添加筛选标签"
       @click="commitDraft"
     >

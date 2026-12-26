@@ -13,6 +13,7 @@ import {
   type MenuOption,
 } from 'naive-ui'
 import {
+  ArrowUpload24Regular as UploadIcon,
   Cube24Regular as ModelIcon,
   DoorArrowRight20Regular as LogoutIcon,
   Image24Regular as GalleryIcon,
@@ -23,12 +24,13 @@ import {
 } from '@vicons/fluent'
 import { useThemeStore } from '../../stores/theme'
 import { useAppConfigStore } from '../../stores/appConfig'
-import UploadProgressDock from '../upload/UploadProgressDock.vue'
+import { useUploadStore } from '../../stores/upload'
 
 const route = useRoute()
 const router = useRouter()
 const themeStore = useThemeStore()
 const appConfig = useAppConfigStore()
+const uploadStore = useUploadStore()
 
 const isStandaloneRoute = computed(() => route.name === 'login' || route.name === 'boot')
 
@@ -36,11 +38,24 @@ function renderIcon(icon: unknown) {
   return () => h(NIcon, null, { default: () => h(icon as never) })
 }
 
-const menuOptions: MenuOption[] = [
+const menuOptions = computed<MenuOption[]>(() => [
   {
     label: () => h(RouterLink, { to: '/gallery' }, { default: () => '图库' }),
     key: 'gallery',
     icon: renderIcon(GalleryIcon),
+  },
+  {
+    label: () =>
+      h(
+        RouterLink,
+        { to: '/upload' },
+        {
+          default: () =>
+            uploadStore.isUploading ? `上传 (${uploadStore.activeTotalCount})` : '上传',
+        }
+      ),
+    key: 'upload',
+    icon: renderIcon(UploadIcon),
   },
   {
     label: () => h(RouterLink, { to: '/models' }, { default: () => '模型' }),
@@ -52,7 +67,7 @@ const menuOptions: MenuOption[] = [
     key: 'settings',
     icon: renderIcon(SettingsIcon),
   },
-]
+])
 
 function handleLogout() {
   localStorage.removeItem('token')
@@ -126,7 +141,5 @@ function handleLogout() {
         <router-view />
       </div>
     </n-layout-content>
-
-    <UploadProgressDock v-if="!isStandaloneRoute" />
   </n-layout>
 </template>

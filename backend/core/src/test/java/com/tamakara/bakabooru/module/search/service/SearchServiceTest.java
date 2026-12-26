@@ -29,7 +29,7 @@ class SearchServiceTest {
         when(settings.getActiveEmbeddingId()).thenReturn("siglip2-base-patch16-224");
         when(client.encodeText(anyString(), anyString())).thenThrow(new RuntimeException("connection refused"));
         ImageThumbnailDto fallback = new ImageThumbnailDto(1L, "海边日落", "jpg", 1920, 1080, "NORMAL", "/t", "/o", 0.8, List.of());
-        when(repo.searchKeyword(eq("日落"), anySet(), anySet(), isNull(), eq(25), eq(0))).thenReturn(List.of(fallback));
+        when(repo.searchKeyword(eq("日落"), any(), eq(25), eq(0))).thenReturn(List.of(fallback));
 
         SearchService service = new SearchService(repo, embRepo, client, modelService, settings, Caffeine.newBuilder().build());
         SearchRequestDto req = new SearchRequestDto();
@@ -55,7 +55,7 @@ class SearchServiceTest {
         when(client.encodeText("blue sky", "siglip2-base-patch16-224"))
                 .thenReturn(new InferenceClient.EmbeddingResponse("siglip2-base-patch16-224", 2, List.of(0.6, 0.8)));
         when(repo.searchHybridRrf(anyString(), anyList(), eq("siglip2-base-patch16-224"), eq(768),
-                anySet(), anySet(), isNull(), isNull(), anyInt(), anyInt())).thenReturn(List.of());
+                any(), isNull(), anyInt(), anyInt())).thenReturn(List.of());
 
         SearchService service = new SearchService(repo, embRepo, client, modelService, settings, Caffeine.newBuilder().build());
         SearchRequestDto req = new SearchRequestDto();

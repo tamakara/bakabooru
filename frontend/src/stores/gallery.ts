@@ -1,15 +1,45 @@
 import { defineStore } from 'pinia'
 import { computed, ref, shallowRef } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
+import type { HardFilterParams, ImageOrientation } from '../api/search'
 
 export type GalleryStatusFilter = 'NORMAL' | 'ANALYZING' | 'ERROR' | null
 export type GallerySortBy = 'createdAt' | 'viewCount' | 'title' | 'random'
 export type GallerySortDirection = 'ASC' | 'DESC'
+export type FileSizePresetKey = 'lt_500k' | '500k_2m' | '2m_10m' | 'gt_10m' | null
+export type ResolutionPresetKey = 'lt_1080' | '1080_2k' | '2k_4k' | 'gte_4k' | null
+
+export const FILE_SIZE_OPTIONS: Array<{
+  label: string
+  value: Exclude<FileSizePresetKey, null>
+  minSize?: number
+  maxSize?: number
+}> = [
+  { label: '< 500 KB', value: 'lt_500k', maxSize: 500 * 1024 },
+  { label: '500 KB - 2 MB', value: '500k_2m', minSize: 500 * 1024, maxSize: 2 * 1024 * 1024 },
+  { label: '2 MB - 10 MB', value: '2m_10m', minSize: 2 * 1024 * 1024, maxSize: 10 * 1024 * 1024 },
+  { label: '> 10 MB', value: 'gt_10m', minSize: 10 * 1024 * 1024 },
+]
+
+export const RESOLUTION_OPTIONS: Array<{
+  label: string
+  value: Exclude<ResolutionPresetKey, null>
+  minLongEdge?: number
+  maxLongEdge?: number
+}> = [
+  { label: '小图 (< 1080px)', value: 'lt_1080', maxLongEdge: 1080 },
+  { label: '高清 (1080px - 2K)', value: '1080_2k', minLongEdge: 1080, maxLongEdge: 2560 },
+  { label: '2K (2560px - 4K)', value: '2k_4k', minLongEdge: 2560, maxLongEdge: 3840 },
+  { label: '4K 及以上 (≥ 3840px)', value: 'gte_4k', minLongEdge: 3840 },
+]
 
 export interface GalleryFilterSnapshot {
   query: string
   tags: string[]
   status: GalleryStatusFilter
+  sizePreset: FileSizePresetKey
+  resolutionPreset: ResolutionPresetKey
+  orientations: ImageOrientation[]
   sortBy: GallerySortBy
   sortDirection: GallerySortDirection
 }
@@ -20,8 +50,7 @@ export type ActiveGalleryQuery =
       kind: 'IMAGE'
       file: File
       threshold: number
-      tags: string[]
-      status: GalleryStatusFilter
+      form: GalleryFilterSnapshot
       seed: string
     }
   | {
@@ -30,6 +59,20 @@ export type ActiveGalleryQuery =
       threshold: number
       seed: string
     }
+
+export function buildHardFilterParams(form: GalleryFilterSnapshot): HardFilterParams {
+  const sizeOpt = FILE_SIZE_OPTIONS.find((o) => o.value === form.sizePreset)
+  const resOpt = RESOLUTION_OPTIONS.find((o) => o.value === form.resolutionPreset)
+  return {
+    tags: form.tags.length ? form.tags.join(' ') : undefined,
+    status: form.status ?? undefined,
+    minSize: sizeOpt?.minSize,
+    maxSize: sizeOpt?.maxSize,
+    minLongEdge: resOpt?.minLongEdge,
+    maxLongEdge: resOpt?.maxLongEdge,
+    orientations: form.orientations.length > 0 && form.orientations.length < 3 ? form.orientations : undefined,
+  }
+}
 
 function normalizeTagToken(raw: string): string {
   const trimmed = raw.trim()
@@ -50,8 +93,14 @@ export const useGalleryStore = defineStore('gallery', () => {
   const query = ref('')
   const tags = ref<string[]>([])
   const status = ref<GalleryStatusFilter>(null)
+  const sizePreset = ref<FileSizePresetKey>(null)
+  const resolutionPreset = ref<ResolutionPresetKey>(null)
+  const orientations = ref<ImageOrientation[]>([])
   const sortBy = ref<GallerySortBy>('createdAt')
   const sortDirection = ref<GallerySortDirection>('DESC')
+
+  // Collapse sections state (preserved across route navigation)
+  const expandedSections = ref<string[]>(['sort', 'search', 'filters', 'tags'])
 
   // Image search state (preserved across route navigation)
   const imageFile = shallowRef<File | null>(null)
@@ -61,21 +110,35 @@ export const useGalleryStore = defineStore('gallery', () => {
   // Sider collapsed state (null = not initialized yet)
   const siderCollapsed = ref<boolean | null>(null)
 
+  function createSnapshot(): GalleryFilterSnapshot {
+    return {
+      query: query.value,
+      tags: [...tags.value],
+      status: status.value,
+      sizePreset: sizePreset.value,
+      resolutionPreset: resolutionPreset.value,
+      orientations: [...orientations.value],
+      sortBy: sortBy.value,
+      sortDirection: sortDirection.value,
+    }
+  }
+
   // Active executed query & pagination
   const page = ref(1)
   const activeQuery = shallowRef<ActiveGalleryQuery>({
     kind: 'TEXT',
-    form: {
-      query: '',
-      tags: [],
-      status: null,
-      sortBy: 'createdAt',
-      sortDirection: 'DESC',
-    },
+    form: createSnapshot(),
     randomSeed: uuidv4(),
   })
 
-  const tagsQueryString = computed(() => tags.value.join(' '))
+  const activeAttributeFilterCount = computed(() => {
+    let count = 0
+    if (status.value) count++
+    if (sizePreset.value) count++
+    if (resolutionPreset.value) count++
+    if (orientations.value.length > 0 && orientations.value.length < 3) count++
+    return count
+  })
 
   function setSearchImage(file: File | null) {
     if (imagePreviewUrl.value) {
@@ -97,7 +160,6 @@ export const useGalleryStore = defineStore('gallery', () => {
       const base = tagBaseName(token).toLowerCase()
       const existingIdx = tags.value.findIndex((t) => tagBaseName(t).toLowerCase() === base)
       if (existingIdx !== -1) {
-        // Replace existing (e.g., switching from `tag` to `-tag`)
         if (tags.value[existingIdx] !== token) {
           tags.value.splice(existingIdx, 1, token)
           added++
@@ -125,17 +187,18 @@ export const useGalleryStore = defineStore('gallery', () => {
     tags.value = []
   }
 
+  function clearAttributeFilters() {
+    status.value = null
+    sizePreset.value = null
+    resolutionPreset.value = null
+    orientations.value = []
+  }
+
   function submitTextSearch() {
     page.value = 1
     activeQuery.value = {
       kind: 'TEXT',
-      form: {
-        query: query.value,
-        tags: [...tags.value],
-        status: status.value,
-        sortBy: sortBy.value,
-        sortDirection: sortDirection.value,
-      },
+      form: createSnapshot(),
       randomSeed: uuidv4(),
     }
   }
@@ -147,8 +210,7 @@ export const useGalleryStore = defineStore('gallery', () => {
       kind: 'IMAGE',
       file: imageFile.value,
       threshold: imageThreshold.value,
-      tags: [...tags.value],
-      status: status.value,
+      form: createSnapshot(),
       seed: uuidv4(),
     }
     return true
@@ -169,13 +231,16 @@ export const useGalleryStore = defineStore('gallery', () => {
     tags.value = []
     addTagsFromInput(tagName)
     searchTab.value = 'TEXT'
+    if (!expandedSections.value.includes('tags')) {
+      expandedSections.value = [...expandedSections.value, 'tags']
+    }
     submitTextSearch()
   }
 
   function resetAll() {
     query.value = ''
     tags.value = []
-    status.value = null
+    clearAttributeFilters()
     sortBy.value = 'createdAt'
     sortDirection.value = 'DESC'
     setSearchImage(null)
@@ -188,10 +253,14 @@ export const useGalleryStore = defineStore('gallery', () => {
     searchTab,
     query,
     tags,
-    tagsQueryString,
     status,
+    sizePreset,
+    resolutionPreset,
+    orientations,
     sortBy,
     sortDirection,
+    expandedSections,
+    activeAttributeFilterCount,
     imageFile,
     imagePreviewUrl,
     imageThreshold,
@@ -203,6 +272,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     removeTag,
     toggleTagExclude,
     clearTags,
+    clearAttributeFilters,
     submitTextSearch,
     submitImageSearch,
     submitFindSimilar,
