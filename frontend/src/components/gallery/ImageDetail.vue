@@ -328,57 +328,60 @@ onUnmounted(() => window.removeEventListener('keydown', handleKeydown))
 
             <div
               v-if="hasPrev"
-              class="absolute left-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/55 hover:bg-black/85 text-white cursor-pointer transition-all flex items-center justify-center"
+              class="absolute left-3 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/25 hover:bg-black/65 text-white/75 hover:text-white opacity-45 hover:opacity-100 backdrop-blur-sm cursor-pointer transition-all flex items-center justify-center"
               @click.stop="emit('prev')"
             >
-              <n-icon size="28" :component="ChevronBackOutline" />
+              <n-icon size="26" :component="ChevronBackOutline" />
             </div>
 
             <div
               v-if="hasNext"
-              class="absolute right-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/55 hover:bg-black/85 text-white cursor-pointer transition-all flex items-center justify-center"
+              class="absolute right-3 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/25 hover:bg-black/65 text-white/75 hover:text-white opacity-45 hover:opacity-100 backdrop-blur-sm cursor-pointer transition-all flex items-center justify-center"
               @click.stop="emit('next')"
             >
-              <n-icon size="28" :component="ChevronForwardOutline" />
+              <n-icon size="26" :component="ChevronForwardOutline" />
             </div>
           </div>
 
           <!-- 右侧暗色信息面板 -->
           <div class="flex-none w-full lg:w-[400px] lg:h-full bg-neutral-900 border-t lg:border-t-0 lg:border-l border-neutral-800 flex flex-col relative z-20 min-h-[40vh]">
             <!-- 顶部操作栏 -->
-            <div v-if="loading" class="p-4 border-b border-neutral-800 shrink-0">
-              <div class="grid grid-cols-3 gap-2">
-                <n-skeleton height="32px" :sharp="false" />
-                <n-skeleton height="32px" :sharp="false" />
-                <n-skeleton height="32px" :sharp="false" />
+            <div v-if="loading" class="px-4 py-3 border-b border-neutral-800 shrink-0">
+              <div class="grid grid-cols-4 gap-2">
+                <n-skeleton height="28px" :sharp="false" />
+                <n-skeleton height="28px" :sharp="false" />
+                <n-skeleton height="28px" :sharp="false" />
+                <n-skeleton height="28px" :sharp="false" />
               </div>
             </div>
 
-            <div v-else-if="image" class="px-4 py-3 border-b border-neutral-800 shrink-0 flex items-center gap-2">
+            <div v-else-if="image" class="px-4 py-3 border-b border-neutral-800 shrink-0 grid grid-cols-4 gap-2">
               <n-button
                 secondary
                 type="primary"
                 size="small"
-                class="flex-1"
+                class="w-full"
                 @click="emit('find-similar', image); emit('update:show', false)"
               >
                 <template #icon><n-icon :component="SearchOutline" /></template>
                 找相似
               </n-button>
-              <n-button secondary type="info" size="small" class="flex-1" @click="handleDownload">
+              <n-button secondary type="info" size="small" class="w-full" @click="handleDownload">
                 <template #icon><n-icon :component="DownloadOutline" /></template>
                 下载
               </n-button>
               <n-popconfirm @positive-click="handleDelete" placement="bottom">
                 <template #trigger>
-                  <n-button secondary type="error" size="small" aria-label="删除图片">
+                  <n-button secondary type="error" size="small" class="w-full">
                     <template #icon><n-icon :component="TrashOutline" /></template>
+                    删除
                   </n-button>
                 </template>
                 确定要永久删除这张图片吗？
               </n-popconfirm>
-              <n-button quaternary circle size="small" aria-label="关闭详情" @click="emit('update:show', false)">
+              <n-button secondary size="small" class="w-full" @click="emit('update:show', false)">
                 <template #icon><n-icon :component="CloseOutline" /></template>
+                返回
               </n-button>
             </div>
 

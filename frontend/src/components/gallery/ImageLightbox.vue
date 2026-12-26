@@ -36,6 +36,44 @@ const rotation = ref(0)
 const animate = ref(false)
 const imgRef = ref<HTMLImageElement | null>(null)
 
+// Auto-hide HUD controls so the image stays 100% unobstructed
+const controlsVisible = ref(true)
+const controlsHovered = ref(false)
+let hideTimer: ReturnType<typeof setTimeout> | null = null
+
+function clearHideTimer() {
+  if (hideTimer) {
+    clearTimeout(hideTimer)
+    hideTimer = null
+  }
+}
+
+function scheduleHideControls(delay = 2000) {
+  clearHideTimer()
+  if (controlsHovered.value) return
+  hideTimer = setTimeout(() => {
+    if (!controlsHovered.value) {
+      controlsVisible.value = false
+    }
+  }, delay)
+}
+
+function revealControls() {
+  controlsVisible.value = true
+  scheduleHideControls(2000)
+}
+
+function onControlsEnter() {
+  controlsHovered.value = true
+  clearHideTimer()
+  controlsVisible.value = true
+}
+
+function onControlsLeave() {
+  controlsHovered.value = false
+  scheduleHideControls(1200)
+}
+
 // Pointer tracking (supports single-pointer drag & two-finger pinch zoom)
 const pointers = new Map<number, { x: number; y: number }>()
 let dragging = false
@@ -168,6 +206,8 @@ function handlePointerMove(e: PointerEvent) {
     const dy = e.clientY - dragStartY
     if (Math.abs(dx) > 4 || Math.abs(dy) > 4) {
       dragMoved = true
+      controlsVisible.value = false
+      clearHideTimer()
     }
     tx.value = originTx + dx
     ty.value = originTy + dy
@@ -186,6 +226,19 @@ function handlePointerUp(e: PointerEvent) {
     dragStartY = remaining.y
     originTx = tx.value
     originTy = ty.value
+  }
+}
+
+function handleImageTap() {
+  if (dragMoved) {
+    dragMoved = false
+    return
+  }
+  if (controlsVisible.value) {
+    clearHideTimer()
+    controlsVisible.value = false
+  } else {
+    revealControls()
   }
 }
 
@@ -231,6 +284,10 @@ watch(
       pointers.clear()
       dragging = false
       dragMoved = false
+      controlsHovered.value = false
+      revealControls()
+    } else {
+      clearHideTimer()
     }
   }
 )
@@ -248,6 +305,7 @@ watch(
 )
 
 onUnmounted(() => {
+  clearHideTimer()
   window.removeEventListener('keydown', handleKeydown, true)
 })
 </script>
@@ -259,6 +317,7 @@ onUnmounted(() => {
       data-allow-pinch="true"
       class="fixed inset-0 z-[3000] bg-black/95 select-none overflow-hidden flex items-center justify-center touch-none"
       @wheel.prevent="handleWheel"
+      @mousemove="revealControls"
       @click.self="handleBackdropClick"
     >
       <!-- 主图（支持滚轮无级缩放与左键十字拖拽平移） -->
@@ -267,46 +326,58 @@ onUnmounted(() => {
         :src="src"
         :alt="alt || 'preview'"
         :style="imgStyle"
-        class="max-w-[92vw] max-h-[88dvh] object-contain cursor-move will-change-transform"
+        class="max-w-[98vw] max-h-[96dvh] object-contain cursor-move will-change-transform"
         draggable="false"
         @pointerdown="handlePointerDown"
         @pointermove="handlePointerMove"
         @pointerup="handlePointerUp"
         @pointercancel="handlePointerUp"
         @dblclick.stop="handleDoubleClick"
-        @click.stop
+        @click.stop="handleImageTap"
       />
 
-      <!-- 右上角关闭 -->
+      <!-- 右上角关闭（静止自动淡出，避免遮挡画面） -->
       <n-button
         circle
         quaternary
-        class="!fixed top-4 right-4 z-10 !bg-black/50 hover:!bg-black/75 !text-white"
+        class="!fixed top-4 right-4 z-10 !bg-black/25 hover:!bg-black/60 !text-white/85 hover:!text-white backdrop-blur-sm transition-opacity duration-300"
+        :class="controlsVisible ? 'opacity-75 hover:opacity-100' : 'opacity-0 pointer-events-none'"
         aria-label="关闭预览"
+        @mouseenter="onControlsEnter"
+        @mouseleave="onControlsLeave"
         @click="emit('update:show', false)"
       >
         <template #icon><n-icon size="22" :component="CloseOutline" /></template>
       </n-button>
 
-      <!-- 左右切换 -->
+      <!-- 左右切换（半透明 + 自动隐藏） -->
       <div
         v-if="hasPrev"
-        class="fixed left-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/50 hover:bg-black/80 text-white cursor-pointer transition-colors flex items-center justify-center"
+        class="fixed left-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/25 hover:bg-black/60 text-white/80 hover:text-white backdrop-blur-sm cursor-pointer transition-all duration-300 flex items-center justify-center"
+        :class="controlsVisible ? 'opacity-70 hover:opacity-100' : 'opacity-0 pointer-events-none'"
+        @mouseenter="onControlsEnter"
+        @mouseleave="onControlsLeave"
         @click.stop="emit('prev')"
       >
         <n-icon size="28" :component="ChevronBackOutline" />
       </div>
       <div
         v-if="hasNext"
-        class="fixed right-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/50 hover:bg-black/80 text-white cursor-pointer transition-colors flex items-center justify-center"
+        class="fixed right-4 top-1/2 -translate-y-1/2 z-10 p-2 rounded-full bg-black/25 hover:bg-black/60 text-white/80 hover:text-white backdrop-blur-sm cursor-pointer transition-all duration-300 flex items-center justify-center"
+        :class="controlsVisible ? 'opacity-70 hover:opacity-100' : 'opacity-0 pointer-events-none'"
+        @mouseenter="onControlsEnter"
+        @mouseleave="onControlsLeave"
         @click.stop="emit('next')"
       >
         <n-icon size="28" :component="ChevronForwardOutline" />
       </div>
 
-      <!-- 底部悬浮工具条 -->
+      <!-- 底部悬浮工具条（轻透明玻璃 + 静止自动隐藏） -->
       <div
-        class="fixed bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2.5 py-1.5 rounded-full bg-neutral-900/85 border border-white/10 backdrop-blur-md text-white shadow-xl"
+        class="fixed bottom-5 left-1/2 -translate-x-1/2 z-10 flex items-center gap-1 px-2.5 py-1 rounded-full bg-black/35 hover:bg-black/65 border border-white/10 backdrop-blur-md text-white shadow-lg transition-all duration-300"
+        :class="controlsVisible ? 'opacity-75 hover:opacity-100' : 'opacity-0 pointer-events-none'"
+        @mouseenter="onControlsEnter"
+        @mouseleave="onControlsLeave"
         @click.stop
       >
         <n-tooltip trigger="hover">

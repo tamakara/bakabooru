@@ -76,6 +76,10 @@ const { data, isLoading, isError, error, refetch } = useQuery({
   queryKey: ['gallery', activeQuery, page],
   retry: false,
   refetchOnWindowFocus: false,
+  refetchInterval: (query) => {
+    const list = query.state.data?.content ?? []
+    return list.some((img) => img.status === 'ANALYZING') ? 2000 : false
+  },
   queryFn: async () => {
     const q = activeQuery.value
     if (q.kind === 'TEXT') {

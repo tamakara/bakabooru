@@ -11,11 +11,21 @@ export interface UploadTaskItem {
   file: File
   filename: string
   size: number
+  loadedBytes: number
+  percent: number
   status: UploadTaskStatus
   stage: string
   errorReason: string | null
   createdAt: number
   finishedAt: number | null
+}
+
+const IMAGE_EXT_RE = /\.(jpe?g|png|webp|bmp|avif|tiff?|heic|heif)$/i
+
+function isSupportedImageFile(f: File): boolean {
+  if (f.name.startsWith('.')) return false
+  if (f.type && f.type.startsWith('image/')) return true
+  return IMAGE_EXT_RE.test(f.name)
 }
 
 let seq = 0
@@ -25,6 +35,11 @@ export const useUploadStore = defineStore('upload', () => {
 
   const tasks = ref<UploadTaskItem[]>([])
   const lastCompletedAt = ref(0)
+
+  // Live speed tracking (smoothed sliding window)
+  const currentSpeedBps = ref(0)
+  let lastSpeedSampleTime = 0
+  let lastSpeedSampleBytes = 0
 
   const totalCount = computed(() => tasks.value.length)
   const queuedCount = computed(() => tasks.value.filter((t) => t.status === 'QUEUED').length)
@@ -37,28 +52,68 @@ export const useUploadStore = defineStore('upload', () => {
 
   const isUploading = computed(() => activeTotalCount.value > 0)
 
+  const totalBytes = computed(() => tasks.value.reduce((sum, t) => sum + Math.max(1, t.size), 0))
+  const transferredBytes = computed(() =>
+    tasks.value.reduce((sum, t) => {
+      if (t.status === 'SUCCESS' || t.status === 'DUPLICATE' || t.status === 'FAILED') {
+        return sum + Math.max(1, t.size)
+      }
+      return sum + Math.min(t.loadedBytes, Math.max(1, t.size))
+    }, 0)
+  )
+
   const overallPercent = computed(() => {
     if (totalCount.value === 0) return 0
-    return Math.min(100, Number(((finishedCount.value / totalCount.value) * 100).toFixed(1)))
+    if (finishedCount.value === totalCount.value) return 100
+    const pct = (transferredBytes.value / totalBytes.value) * 100
+    return Math.min(99.9, Number(pct.toFixed(1)))
   })
 
   const overallStage = computed(() => {
     if (totalCount.value === 0) return '等待上传'
-    if (uploadingCount.value > 0) return `正在上传 (${uploadingCount.value} 并发处理中)`
+    if (uploadingCount.value > 0) return `正在上传（${uploadingCount.value} 个文件传输中）`
     if (queuedCount.value > 0) return '排队等待中'
     if (failedCount.value > 0) return '上传结束（存在失败项）'
     return '全部上传完成'
   })
 
+  function sampleSpeed() {
+    const now = performance.now()
+    const currentBytes = transferredBytes.value
+    if (lastSpeedSampleTime === 0) {
+      lastSpeedSampleTime = now
+      lastSpeedSampleBytes = currentBytes
+      return
+    }
+    const elapsedSec = (now - lastSpeedSampleTime) / 1000
+    if (elapsedSec >= 0.4) {
+      const delta = Math.max(0, currentBytes - lastSpeedSampleBytes)
+      const instant = delta / elapsedSec
+      currentSpeedBps.value = currentSpeedBps.value > 0 ? currentSpeedBps.value * 0.4 + instant * 0.6 : instant
+      lastSpeedSampleTime = now
+      lastSpeedSampleBytes = currentBytes
+    }
+  }
+
   function runTask(item: UploadTaskItem) {
     queue.add(async () => {
-      // Task may have been removed before starting
       if (!tasks.value.some((t) => t.id === item.id)) return
       item.status = 'UPLOADING'
-      item.stage = '正在上传并校验去重...'
+      item.loadedBytes = 0
+      item.percent = 0
+      item.stage = '正在连接并传输...'
       item.errorReason = null
       try {
-        const res = await imagesApi.upload(item.file)
+        const res = await imagesApi.upload(item.file, (loaded, total) => {
+          const safeTotal = Math.max(1, total || item.size)
+          item.loadedBytes = Math.min(loaded, safeTotal)
+          const pct = Math.min(100, Math.round((item.loadedBytes / safeTotal) * 100))
+          item.percent = pct
+          item.stage = pct >= 100 ? '传输完成，等待后端校验与入库...' : `正在上传 ${pct}%`
+          sampleSpeed()
+        })
+        item.loadedBytes = item.size
+        item.percent = 100
         if (res.status === 'DUPLICATE') {
           item.status = 'DUPLICATE'
           item.stage = '已存在相同图片，自动跳过'
@@ -73,12 +128,18 @@ export const useUploadStore = defineStore('upload', () => {
         item.stage = '上传失败'
         item.errorReason = extractErrorMessage(err, '上传失败')
         item.finishedAt = Date.now()
+      } finally {
+        if (!isUploading.value) {
+          currentSpeedBps.value = 0
+          lastSpeedSampleTime = 0
+          lastSpeedSampleBytes = 0
+        }
       }
     })
   }
 
   function enqueueFiles(files: File[]) {
-    const valid = files.filter((f) => f.type.startsWith('image/') && !f.name.startsWith('.'))
+    const valid = files.filter(isSupportedImageFile)
     if (valid.length === 0) return 0
 
     const now = Date.now()
@@ -87,6 +148,8 @@ export const useUploadStore = defineStore('upload', () => {
       file,
       filename: file.webkitRelativePath || file.name,
       size: file.size,
+      loadedBytes: 0,
+      percent: 0,
       status: 'QUEUED',
       stage: '排队等待上传',
       errorReason: null,
@@ -94,7 +157,6 @@ export const useUploadStore = defineStore('upload', () => {
       finishedAt: null,
     }))
 
-    // Prepend newest batch so active tasks appear near the top
     tasks.value = [...created, ...tasks.value]
     for (const item of created) {
       runTask(item)
@@ -106,6 +168,8 @@ export const useUploadStore = defineStore('upload', () => {
     const item = tasks.value.find((t) => t.id === id)
     if (!item || item.status !== 'FAILED') return
     item.status = 'QUEUED'
+    item.loadedBytes = 0
+    item.percent = 0
     item.stage = '重新排队等待上传'
     item.errorReason = null
     item.finishedAt = null
@@ -116,6 +180,8 @@ export const useUploadStore = defineStore('upload', () => {
     const failed = tasks.value.filter((t) => t.status === 'FAILED')
     for (const item of failed) {
       item.status = 'QUEUED'
+      item.loadedBytes = 0
+      item.percent = 0
       item.stage = '重新排队等待上传'
       item.errorReason = null
       item.finishedAt = null
@@ -135,11 +201,13 @@ export const useUploadStore = defineStore('upload', () => {
   function clearAll() {
     if (isUploading.value) return
     tasks.value = []
+    currentSpeedBps.value = 0
   }
 
   return {
     tasks,
     lastCompletedAt,
+    currentSpeedBps,
     totalCount,
     queuedCount,
     uploadingCount,
@@ -148,6 +216,8 @@ export const useUploadStore = defineStore('upload', () => {
     failedCount,
     finishedCount,
     activeTotalCount,
+    totalBytes,
+    transferredBytes,
     isUploading,
     overallPercent,
     overallStage,

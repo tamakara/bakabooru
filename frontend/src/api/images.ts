@@ -47,11 +47,16 @@ export interface UploadResultDto {
 }
 
 export const imagesApi = {
-  upload: async (file: File) => {
+  upload: async (file: File, onProgress?: (loaded: number, total: number) => void) => {
     const form = new FormData()
     form.append('file', file)
     return (await apiClient.post<UploadResultDto>('/images/upload', form, {
       headers: { 'Content-Type': 'multipart/form-data' },
+      onUploadProgress: (evt) => {
+        if (!onProgress) return
+        const total = evt.total ?? file.size
+        onProgress(evt.loaded, total)
+      },
     })).data
   },
   get: async (id: number) => (await apiClient.get<ImageDto>(`/images/${id}`)).data,

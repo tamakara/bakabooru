@@ -12,10 +12,13 @@ import com.tamakara.bakabooru.module.setting.service.SettingService;
 import com.tamakara.bakabooru.module.storage.service.MediaService;
 import lombok.RequiredArgsConstructor;
 import org.springframework.data.domain.PageRequest;
+import org.springframework.jdbc.core.namedparam.MapSqlParameterSource;
+import org.springframework.jdbc.core.namedparam.NamedParameterJdbcTemplate;
 import org.springframework.stereotype.Service;
 import org.springframework.transaction.annotation.Transactional;
 import org.springframework.util.StringUtils;
 
+import java.sql.Timestamp;
 import java.time.Instant;
 import java.util.List;
 import java.util.NoSuchElementException;
@@ -31,6 +34,7 @@ public class AnalysisJobService {
     private final ImageRepository imageRepository;
     private final SettingService settingService;
     private final MediaService mediaService;
+    private final NamedParameterJdbcTemplate jdbcTemplate;
 
     @Transactional
     public void enqueueActiveModels(Image image) {
@@ -94,7 +98,7 @@ public class AnalysisJobService {
         return count;
     }
 
-    /** Enqueues vector generation for all images missing an embedding for the given (or active) model. */
+    /** Enqueues vector generation for all images missing an embedding for the given (or active) model (bulk SQL). */
     @Transactional
     public int backfillMissingVectors(String requestedModelId) {
         String modelId = StringUtils.hasText(requestedModelId)
@@ -103,14 +107,52 @@ public class AnalysisJobService {
         if (!StringUtils.hasText(modelId)) {
             throw new IllegalStateException("请先启用一个语义检索模型");
         }
-        List<Image> missing = imageRepository.findMissingEmbeddingForModel(modelId);
-        for (Image image : missing) {
-            enqueueCapability(image, "VECTORS", modelId);
-        }
-        return missing.size();
+        Timestamp now = Timestamp.from(Instant.now());
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("modelId", modelId)
+                .addValue("now", now);
+
+        jdbcTemplate.update("""
+                INSERT INTO image_embeddings (image_id, model_id, status, error_message)
+                SELECT i.id, :modelId, 'PENDING', NULL
+                FROM images i
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM image_embeddings e
+                    WHERE e.image_id = i.id AND e.model_id = :modelId AND e.status = 'READY'
+                )
+                ON CONFLICT (image_id, model_id) DO UPDATE
+                SET status = 'PENDING', error_message = NULL
+                WHERE image_embeddings.status <> 'READY'
+                """, params);
+
+        int inserted = jdbcTemplate.update("""
+                INSERT INTO analysis_jobs (image_id, capability, model_id, status, attempts, next_retry_at, created_at, updated_at)
+                SELECT i.id, 'VECTORS', :modelId, 'PENDING', 0, :now, :now, :now
+                FROM images i
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM image_embeddings e
+                    WHERE e.image_id = i.id AND e.model_id = :modelId AND e.status = 'READY'
+                )
+                ON CONFLICT DO NOTHING
+                """, params);
+
+        jdbcTemplate.update("""
+                UPDATE images i
+                SET status = 'ANALYZING', analysis_error = NULL
+                WHERE i.status <> 'ANALYZING'
+                  AND EXISTS (
+                      SELECT 1 FROM analysis_jobs j
+                      WHERE j.image_id = i.id
+                        AND j.capability = 'VECTORS'
+                        AND j.model_id = :modelId
+                        AND j.status IN ('PENDING', 'RUNNING')
+                  )
+                """, params);
+
+        return inserted;
     }
 
-    /** Enqueues AI tagging for all images that have no AI-generated tags yet. */
+    /** Enqueues AI tagging for all images that have no AI-generated tags yet (bulk SQL). */
     @Transactional
     public int backfillMissingTags(String requestedModelId) {
         String modelId = StringUtils.hasText(requestedModelId)
@@ -119,11 +161,36 @@ public class AnalysisJobService {
         if (!StringUtils.hasText(modelId)) {
             throw new IllegalStateException("请先启用一个标签模型");
         }
-        List<Image> untagged = imageRepository.findImagesWithoutAiTags();
-        for (Image image : untagged) {
-            enqueueCapability(image, "TAGS", modelId);
-        }
-        return untagged.size();
+        Timestamp now = Timestamp.from(Instant.now());
+        MapSqlParameterSource params = new MapSqlParameterSource()
+                .addValue("modelId", modelId)
+                .addValue("now", now);
+
+        int inserted = jdbcTemplate.update("""
+                INSERT INTO analysis_jobs (image_id, capability, model_id, status, attempts, next_retry_at, created_at, updated_at)
+                SELECT i.id, 'TAGS', :modelId, 'PENDING', 0, :now, :now, :now
+                FROM images i
+                WHERE NOT EXISTS (
+                    SELECT 1 FROM image_tag_relation r
+                    WHERE r.image_id = i.id AND r.source_type = 'AI'
+                )
+                ON CONFLICT DO NOTHING
+                """, params);
+
+        jdbcTemplate.update("""
+                UPDATE images i
+                SET status = 'ANALYZING', analysis_error = NULL
+                WHERE i.status <> 'ANALYZING'
+                  AND EXISTS (
+                      SELECT 1 FROM analysis_jobs j
+                      WHERE j.image_id = i.id
+                        AND j.capability = 'TAGS'
+                        AND j.model_id = :modelId
+                        AND j.status IN ('PENDING', 'RUNNING')
+                  )
+                """, params);
+
+        return inserted;
     }
 
     @Transactional

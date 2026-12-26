@@ -25,6 +25,10 @@ import { useUploadStore, type UploadTaskStatus } from '../stores/upload'
 
 const message = useMessage()
 const uploadStore = useUploadStore()
+// Android 13+ forces Photo Picker (which strips original filenames to 1000xxxxxx.jpg)
+// whenever `accept="image/*"` is set; omitting `accept` on Android opens the file manager
+// and preserves original filenames.
+const isAndroid = typeof navigator !== 'undefined' && /Android/i.test(navigator.userAgent)
 
 const fileInputRef = ref<HTMLInputElement | null>(null)
 const folderInputRef = ref<HTMLInputElement | null>(null)
@@ -45,18 +49,29 @@ const statusFilterTabs = computed(() => [
 ])
 
 const filteredTasks = computed(() => {
+  let list = uploadStore.tasks
   switch (statusFilter.value) {
     case 'ACTIVE':
-      return uploadStore.tasks.filter((t) => t.status === 'QUEUED' || t.status === 'UPLOADING')
+      list = list.filter((t) => t.status === 'QUEUED' || t.status === 'UPLOADING')
+      break
     case 'SUCCESS':
-      return uploadStore.tasks.filter((t) => t.status === 'SUCCESS')
+      list = list.filter((t) => t.status === 'SUCCESS')
+      break
     case 'DUPLICATE':
-      return uploadStore.tasks.filter((t) => t.status === 'DUPLICATE')
+      list = list.filter((t) => t.status === 'DUPLICATE')
+      break
     case 'FAILED':
-      return uploadStore.tasks.filter((t) => t.status === 'FAILED')
-    default:
-      return uploadStore.tasks
+      list = list.filter((t) => t.status === 'FAILED')
+      break
   }
+  // Pin actively uploading items at the very top so real-time progress is always visible
+  if (statusFilter.value === 'ALL' || statusFilter.value === 'ACTIVE') {
+    return [...list].sort((a, b) => {
+      const rank = (s: UploadTaskStatus) => (s === 'UPLOADING' ? 0 : s === 'QUEUED' ? 1 : 2)
+      return rank(a.status) - rank(b.status)
+    })
+  }
+  return list
 })
 
 watch([statusFilter, () => filteredTasks.value.length], () => {
@@ -74,6 +89,12 @@ function formatBytes(bytes: number) {
   if (bytes < 1024) return `${bytes} B`
   if (bytes < 1024 * 1024) return `${(bytes / 1024).toFixed(1)} KB`
   return `${(bytes / 1024 / 1024).toFixed(2)} MB`
+}
+
+function formatSpeed(bps: number) {
+  if (!bps || bps <= 0) return ''
+  if (bps < 1024 * 1024) return `${(bps / 1024).toFixed(0)} KB/s`
+  return `${(bps / 1024 / 1024).toFixed(1)} MB/s`
 }
 
 function statusTagMeta(status: UploadTaskStatus): { label: string; type: 'default' | 'info' | 'success' | 'warning' | 'error' } {
@@ -201,7 +222,14 @@ function handleRetryAllFailed() {
           </div>
         </div>
 
-        <input ref="fileInputRef" type="file" accept="image/*" multiple class="hidden" @change="handleFileSelect" />
+        <input
+          ref="fileInputRef"
+          type="file"
+          :accept="isAndroid ? undefined : 'image/*'"
+          multiple
+          class="hidden"
+          @change="handleFileSelect"
+        />
         <input ref="folderInputRef" type="file" webkitdirectory directory multiple class="hidden" @change="handleFileSelect" />
       </n-card>
 
@@ -255,17 +283,21 @@ function handleRetryAllFailed() {
             </n-space>
           </div>
 
-          <div class="flex items-center gap-3">
+          <div class="flex flex-wrap items-center gap-x-3 gap-y-1">
             <n-progress
               type="line"
               :percentage="uploadStore.overallPercent"
               :height="8"
               :show-indicator="false"
+              :processing="uploadStore.isUploading"
               :status="uploadStore.failedCount > 0 && !uploadStore.isUploading ? 'warning' : 'success'"
-              class="flex-1"
+              class="flex-1 min-w-[160px]"
             />
             <span class="shrink-0 whitespace-nowrap tabular-nums text-xs font-medium">
-              {{ uploadStore.overallPercent.toFixed(1) }}% · {{ uploadStore.finishedCount }} / {{ uploadStore.totalCount }}
+              {{ uploadStore.overallPercent.toFixed(1) }}% · {{ uploadStore.finishedCount }}/{{ uploadStore.totalCount }}
+              <template v-if="uploadStore.isUploading && formatSpeed(uploadStore.currentSpeedBps)">
+                · {{ formatSpeed(uploadStore.currentSpeedBps) }}
+              </template>
             </span>
           </div>
 
@@ -333,14 +365,36 @@ function handleRetryAllFailed() {
             :key="item.id"
             class="py-2.5 flex items-center justify-between gap-3 text-xs"
           >
-            <div class="min-w-0 flex-1 space-y-0.5">
+            <div class="min-w-0 flex-1 space-y-1">
               <div class="flex items-center gap-2 min-w-0">
                 <n-tag size="tiny" :bordered="false" :type="statusTagMeta(item.status).type" class="shrink-0">
                   {{ statusTagMeta(item.status).label }}
                 </n-tag>
                 <span class="font-medium truncate">{{ item.filename }}</span>
-                <span class="text-gray-400 shrink-0 tabular-nums">{{ formatBytes(item.size) }}</span>
+                <span class="text-gray-400 shrink-0 tabular-nums">
+                  <template v-if="item.status === 'UPLOADING'">
+                    {{ formatBytes(item.loadedBytes) }} / {{ formatBytes(item.size) }}
+                  </template>
+                  <template v-else>
+                    {{ formatBytes(item.size) }}
+                  </template>
+                </span>
               </div>
+
+              <div v-if="item.status === 'UPLOADING'" class="flex items-center gap-2">
+                <n-progress
+                  type="line"
+                  :percentage="item.percent"
+                  :height="4"
+                  :show-indicator="false"
+                  processing
+                  class="flex-1"
+                />
+                <span class="text-[11px] text-sky-600 dark:text-sky-400 tabular-nums shrink-0 whitespace-nowrap">
+                  {{ item.percent >= 100 ? '入库中' : `${item.percent}%` }}
+                </span>
+              </div>
+
               <div class="text-[11px] truncate" :class="item.status === 'FAILED' ? 'text-red-500' : 'text-gray-500'">
                 {{ item.errorReason || item.stage }}
               </div>
