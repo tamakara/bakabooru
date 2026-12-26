@@ -210,7 +210,7 @@ public class HybridSearchRepository {
                       AND ev.status = 'READY'
                       AND ev.embedding IS NOT NULL
                       AND %s
-                    ORDER BY %s ASC, i.id ASC
+                    ORDER BY %s ASC
                     LIMIT :limit OFFSET :offset
                     """.formatted(
                     idx.distanceExpr(),
@@ -398,6 +398,7 @@ public class HybridSearchRepository {
         }
         jdbcTemplate.getJdbcTemplate().execute("SET LOCAL hnsw.ef_search = " + efSearch);
         jdbcTemplate.getJdbcTemplate().execute("SET LOCAL hnsw.iterative_scan = relaxed_order");
+        jdbcTemplate.getJdbcTemplate().execute("SET LOCAL hnsw.max_scan_tuples = 2000");
     }
 
     private VectorIndexClause buildVectorClause(String modelId, Integer fixedDimension, MapSqlParameterSource params) {
