@@ -1,8 +1,11 @@
--- Extensions
+-- =============================================================================
+-- BaKaBooru v2.0 Clean Initial Schema
+-- =============================================================================
+
 CREATE EXTENSION IF NOT EXISTS vector;
 CREATE EXTENSION IF NOT EXISTS pg_trgm;
 
--- Primary asset table
+-- Primary digital asset table
 CREATE TABLE images
 (
     id             BIGSERIAL PRIMARY KEY,
@@ -26,7 +29,7 @@ CREATE INDEX idx_images_created_at ON images (created_at DESC, id DESC);
 CREATE INDEX idx_images_title_trgm ON images USING gin (LOWER(title) gin_trgm_ops);
 CREATE INDEX idx_images_file_name_trgm ON images USING gin (LOWER(file_name) gin_trgm_ops);
 
--- Tag dictionary
+-- Dynamic tag dictionary (populated automatically by tagger models & manual edits)
 CREATE TABLE tags
 (
     id   BIGSERIAL PRIMARY KEY,
@@ -51,7 +54,7 @@ CREATE TABLE image_tag_relation
 
 CREATE INDEX idx_itr_tag_image ON image_tag_relation (tag_id, image_id);
 
--- Multi-model vector embeddings with partial expression HNSW indexes
+-- Multi-model vector embeddings with partial expression HNSW index
 CREATE TABLE image_embeddings
 (
     image_id      BIGINT      NOT NULL REFERENCES images (id) ON DELETE CASCADE,
@@ -71,12 +74,7 @@ CREATE INDEX idx_emb_siglip2_b16_224_hnsw
     WITH (m = 16, ef_construction = 64)
     WHERE model_id = 'siglip2-base-patch16-224' AND status = 'READY' AND embedding IS NOT NULL;
 
-CREATE INDEX idx_emb_clip_b32_hnsw
-    ON image_embeddings USING hnsw ((embedding::vector(512)) vector_cosine_ops)
-    WITH (m = 16, ef_construction = 64)
-    WHERE model_id = 'clip-vit-base-patch32' AND status = 'READY' AND embedding IS NOT NULL;
-
--- Persistent lease-based analysis job queue
+-- Persistent lease-based asynchronous analysis job queue
 CREATE TABLE analysis_jobs
 (
     id            BIGSERIAL PRIMARY KEY,
@@ -112,10 +110,9 @@ CREATE TABLE system_settings
 
 INSERT INTO system_settings (setting_key, setting_value)
 VALUES ('app.site-title', '智能数字资产管理系统'),
-       ('analysis.tag-threshold', '0.61'),
        ('model.active-embedding-id', ''),
        ('model.active-tagger-id', ''),
-       ('model.hf-endpoint', ''),
+       ('model.hf-token', ''),
        ('auth.initialized', 'false'),
        ('auth.password-hash', ''),
        ('auth.jwt-secret', '')

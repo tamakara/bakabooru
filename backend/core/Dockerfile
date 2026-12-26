@@ -35,7 +35,6 @@ RUN --mount=type=cache,target=/root/.m2/repository mvn clean package -DskipTests
 FROM eclipse-temurin:21-jre-alpine
 
 WORKDIR /app
-RUN mkdir -p /data/media
 
 COPY --from=builder /backend/target/*.jar app.jar
 

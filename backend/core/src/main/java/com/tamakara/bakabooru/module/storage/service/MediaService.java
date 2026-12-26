@@ -55,7 +55,28 @@ public class MediaService {
         if (objectStorage.exists(thumbKey)) {
             return objectStorage.open(thumbKey);
         }
-        return objectStorage.open(originalKey(hash));
+        // Lazily generate & cache thumbnail on first access (e.g. migrated images without thumbnails)
+        Path tempOrig = Files.createTempFile("orig-" + hash + "-", ".tmp");
+        Path tempThumb = Files.createTempFile("thumb-" + hash + "-", "." + properties.getThumbnailFormat());
+        try {
+            try (ObjectStorage.StoredObject orig = objectStorage.open(originalKey(hash));
+                 InputStream in = orig.stream()) {
+                Files.copy(in, tempOrig, java.nio.file.StandardCopyOption.REPLACE_EXISTING);
+            }
+            Thumbnails.of(tempOrig.toFile())
+                    .size(properties.getThumbnailMaxSize(), properties.getThumbnailMaxSize())
+                    .outputFormat(properties.getThumbnailFormat())
+                    .outputQuality(properties.getThumbnailQuality())
+                    .toFile(tempThumb.toFile());
+            objectStorage.put(thumbKey, tempThumb, "image/jpeg");
+            return objectStorage.open(thumbKey);
+        } catch (Exception ex) {
+            log.warn("Lazy thumbnail generation failed for {}, falling back to original: {}", hash, ex.getMessage());
+            return objectStorage.open(originalKey(hash));
+        } finally {
+            Files.deleteIfExists(tempOrig);
+            Files.deleteIfExists(tempThumb);
+        }
     }
 
     public byte[] readOriginalBytes(String hash) throws IOException {

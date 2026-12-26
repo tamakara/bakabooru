@@ -1,5 +1,5 @@
 import { defineStore } from 'pinia'
-import { computed, ref, shallowRef } from 'vue'
+import { computed, ref, shallowRef, watch } from 'vue'
 import { v4 as uuidv4 } from 'uuid'
 import type { HardFilterParams, ImageOrientation } from '../api/search'
 
@@ -110,6 +110,21 @@ export const useGalleryStore = defineStore('gallery', () => {
   // Sider collapsed state (null = not initialized yet)
   const siderCollapsed = ref<boolean | null>(null)
 
+  let suppressAutoSearch = false
+  let queryDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let thresholdDebounceTimer: ReturnType<typeof setTimeout> | null = null
+
+  function cancelPendingDebounces() {
+    if (queryDebounceTimer) {
+      clearTimeout(queryDebounceTimer)
+      queryDebounceTimer = null
+    }
+    if (thresholdDebounceTimer) {
+      clearTimeout(thresholdDebounceTimer)
+      thresholdDebounceTimer = null
+    }
+  }
+
   function createSnapshot(): GalleryFilterSnapshot {
     return {
       query: query.value,
@@ -140,6 +155,81 @@ export const useGalleryStore = defineStore('gallery', () => {
     return count
   })
 
+  function submitTextSearch() {
+    cancelPendingDebounces()
+    page.value = 1
+    activeQuery.value = {
+      kind: 'TEXT',
+      form: createSnapshot(),
+      randomSeed: uuidv4(),
+    }
+  }
+
+  function submitImageSearch() {
+    if (!imageFile.value) return false
+    cancelPendingDebounces()
+    page.value = 1
+    activeQuery.value = {
+      kind: 'IMAGE',
+      file: imageFile.value,
+      threshold: imageThreshold.value,
+      form: createSnapshot(),
+      seed: uuidv4(),
+    }
+    return true
+  }
+
+  function submitCurrentMode() {
+    if (searchTab.value === 'IMAGE' && imageFile.value) {
+      submitImageSearch()
+    } else {
+      submitTextSearch()
+    }
+  }
+
+  // ===== Reactive auto-search watchers =====
+  // 1. Text query: 450ms debounce so typing doesn't spam GPU embeddings
+  watch(query, () => {
+    if (suppressAutoSearch) return
+    if (searchTab.value !== 'TEXT') return
+    if (queryDebounceTimer) clearTimeout(queryDebounceTimer)
+    queryDebounceTimer = setTimeout(() => {
+      queryDebounceTimer = null
+      submitTextSearch()
+    }, 450)
+  })
+
+  // 2. Image similarity slider: 250ms debounce
+  watch(imageThreshold, () => {
+    if (suppressAutoSearch) return
+    if (searchTab.value !== 'IMAGE' || !imageFile.value) return
+    if (thresholdDebounceTimer) clearTimeout(thresholdDebounceTimer)
+    thresholdDebounceTimer = setTimeout(() => {
+      thresholdDebounceTimer = null
+      submitImageSearch()
+    }, 250)
+  })
+
+  // 3. Instant triggers: attributes, sort, tags
+  watch(
+    [status, sizePreset, resolutionPreset, orientations, sortBy, sortDirection, tags],
+    () => {
+      if (suppressAutoSearch) return
+      submitCurrentMode()
+    },
+    { deep: true }
+  )
+
+  // 4. Switching between TEXT and IMAGE tabs
+  watch(searchTab, (tab) => {
+    if (suppressAutoSearch) return
+    if (tab === 'IMAGE') {
+      if (imageFile.value) submitImageSearch()
+    } else {
+      submitTextSearch()
+    }
+  })
+
   function setSearchImage(file: File | null) {
     if (imagePreviewUrl.value) {
       URL.revokeObjectURL(imagePreviewUrl.value)
@@ -148,6 +238,11 @@ export const useGalleryStore = defineStore('gallery', () => {
     imageFile.value = file
     if (file) {
       imagePreviewUrl.value = URL.createObjectURL(file)
+      if (!suppressAutoSearch && searchTab.value === 'IMAGE') {
+        submitImageSearch()
+      }
+    } else if (!suppressAutoSearch && activeQuery.value.kind === 'IMAGE') {
+      submitTextSearch()
     }
   }
 
@@ -188,35 +283,17 @@ export const useGalleryStore = defineStore('gallery', () => {
   }
 
   function clearAttributeFilters() {
+    suppressAutoSearch = true
     status.value = null
     sizePreset.value = null
     resolutionPreset.value = null
     orientations.value = []
-  }
-
-  function submitTextSearch() {
-    page.value = 1
-    activeQuery.value = {
-      kind: 'TEXT',
-      form: createSnapshot(),
-      randomSeed: uuidv4(),
-    }
-  }
-
-  function submitImageSearch() {
-    if (!imageFile.value) return false
-    page.value = 1
-    activeQuery.value = {
-      kind: 'IMAGE',
-      file: imageFile.value,
-      threshold: imageThreshold.value,
-      form: createSnapshot(),
-      seed: uuidv4(),
-    }
-    return true
+    suppressAutoSearch = false
+    submitCurrentMode()
   }
 
   function submitFindSimilar(source: { id: number; title: string; thumbnailUrl: string }) {
+    cancelPendingDebounces()
     page.value = 1
     activeQuery.value = {
       kind: 'SIMILAR',
@@ -227,6 +304,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   }
 
   function searchByTag(tagName: string) {
+    suppressAutoSearch = true
     query.value = ''
     tags.value = []
     addTagsFromInput(tagName)
@@ -234,18 +312,25 @@ export const useGalleryStore = defineStore('gallery', () => {
     if (!expandedSections.value.includes('tags')) {
       expandedSections.value = [...expandedSections.value, 'tags']
     }
+    suppressAutoSearch = false
     submitTextSearch()
   }
 
   function resetAll() {
+    suppressAutoSearch = true
+    cancelPendingDebounces()
     query.value = ''
     tags.value = []
-    clearAttributeFilters()
+    status.value = null
+    sizePreset.value = null
+    resolutionPreset.value = null
+    orientations.value = []
     sortBy.value = 'createdAt'
     sortDirection.value = 'DESC'
     setSearchImage(null)
     imageThreshold.value = 0.5
     searchTab.value = 'TEXT'
+    suppressAutoSearch = false
     submitTextSearch()
   }
 
@@ -275,6 +360,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     clearAttributeFilters,
     submitTextSearch,
     submitImageSearch,
+    submitCurrentMode,
     submitFindSimilar,
     searchByTag,
     resetAll,

@@ -3,7 +3,7 @@ spring:
     name: bakabooru-core
 
   datasource:
-    url: jdbc:postgresql://${DB_HOST:localhost}:${DB_PORT:5432}/${DB_NAME:bakabooru}
+    url: jdbc:postgresql://${DB_HOST:postgres}:${DB_PORT:5432}/${DB_NAME:bakabooru}
     username: ${DB_USER:bakabooru}
     password: ${DB_PASS:bakabooru}
 
@@ -46,13 +46,10 @@ management:
 
 app:
   storage:
-    type: ${STORAGE_TYPE:local} # s3 | local
     thumbnail-max-size: 1024
     thumbnail-quality: 0.85
     thumbnail-format: jpg
     signed-url-ttl-hours: 12
-    local:
-      root-dir: ${STORAGE_LOCAL_DIR:./data/media}
     s3:
       endpoint: ${S3_ENDPOINT:http://minio:9000}
       access-key: ${S3_ACCESS_KEY:bakabooru}

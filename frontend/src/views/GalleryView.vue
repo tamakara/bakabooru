@@ -113,23 +113,14 @@ watch(
   }
 )
 
+watch(activeQuery, () => {
+  clearSelection()
+})
+
 const images = computed(() => data.value?.content ?? [])
 const hasNextPage = computed(() => data.value?.hasNext ?? false)
 const hasPrevPage = computed(() => page.value > 1)
 const searchMode = computed(() => data.value?.mode ?? 'BROWSE')
-
-function handleSearchText() {
-  clearSelection()
-  galleryStore.submitTextSearch()
-  if (isMobile.value) collapsed.value = true
-}
-
-function handleSearchImage() {
-  clearSelection()
-  if (galleryStore.submitImageSearch() && isMobile.value) {
-    collapsed.value = true
-  }
-}
 
 function handleFindSimilar(source: { id: number; title: string; thumbnailUrl: string }) {
   clearSelection()
@@ -433,11 +424,7 @@ function handleNextDetail() {
       :class="isMobile ? 'z-50 absolute h-full shadow-xl' : 'z-10'"
       :width="280"
     >
-      <SearchSider
-        @search-text="handleSearchText"
-        @search-image="handleSearchImage"
-        @reset="handleReset"
-      />
+      <SearchSider @reset="handleReset" />
     </n-layout-sider>
 
     <div v-if="isMobile && !collapsed" class="absolute inset-0 bg-black/50 z-40" @click="collapsed = true" />

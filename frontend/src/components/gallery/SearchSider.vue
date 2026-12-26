@@ -15,19 +15,15 @@ import {
   NTag,
   NText,
   NTooltip,
-  useMessage,
 } from 'naive-ui'
-import { Archive24Regular, Dismiss24Regular, Search24Regular } from '@vicons/fluent'
+import { Archive24Regular, Dismiss24Regular } from '@vicons/fluent'
 import { FILE_SIZE_OPTIONS, RESOLUTION_OPTIONS, useGalleryStore } from '../../stores/gallery'
 import TagSearchInput from './TagSearchInput.vue'
 
 const emit = defineEmits<{
-  (e: 'search-text'): void
-  (e: 'search-image'): void
   (e: 'reset'): void
 }>()
 
-const message = useMessage()
 const galleryStore = useGalleryStore()
 const fileInputRef = ref<HTMLInputElement | null>(null)
 
@@ -90,16 +86,8 @@ onUnmounted(() => {
   window.removeEventListener('paste', handlePaste)
 })
 
-function handleSubmit() {
-  if (galleryStore.searchTab === 'TEXT') {
-    emit('search-text')
-  } else {
-    if (!galleryStore.imageFile) {
-      message.warning('请先选择、拖入或 Ctrl+V 粘贴参考图')
-      return
-    }
-    emit('search-image')
-  }
+function handleImmediateSearch() {
+  galleryStore.submitCurrentMode()
 }
 
 function handleReset() {
@@ -132,8 +120,8 @@ function handleReset() {
                 :autosize="{ minRows: 2, maxRows: 5 }"
                 placeholder="描述画面或文件名..."
                 clearable
-                @keydown.enter.exact.prevent="handleSubmit"
-                @keydown.ctrl.enter.prevent="handleSubmit"
+                @keydown.enter.exact.prevent="handleImmediateSearch"
+                @keydown.ctrl.enter.prevent="handleImmediateSearch"
               />
             </div>
 
@@ -287,7 +275,7 @@ function handleReset() {
           <div class="space-y-2.5 pb-2">
             <TagSearchInput
               @add="(raw) => galleryStore.addTagsFromInput(raw)"
-              @submit="handleSubmit"
+              @submit="handleImmediateSearch"
             />
 
             <div v-if="galleryStore.tags.length" class="flex flex-wrap gap-1.5">
@@ -314,15 +302,11 @@ function handleReset() {
       </n-collapse>
     </div>
 
-    <!-- 底部固定操作栏：始终锚定在侧栏底部，不受上方内容滚动影响 -->
-    <div class="p-3 border-t border-gray-200 dark:border-neutral-800 shrink-0 flex gap-2">
-      <n-button type="primary" size="small" class="flex-1" @click="handleSubmit">
-        <template #icon><n-icon><Search24Regular /></n-icon></template>
-        搜索
-      </n-button>
-      <n-button secondary size="small" class="flex-1" @click="handleReset">
+    <!-- 底部固定重置栏：筛选变动自动检索，底部仅保留一键重置 -->
+    <div class="p-3 border-t border-gray-200 dark:border-neutral-800 shrink-0">
+      <n-button secondary size="small" block @click="handleReset">
         <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
-        重置
+        重置筛选
       </n-button>
     </div>
   </div>
