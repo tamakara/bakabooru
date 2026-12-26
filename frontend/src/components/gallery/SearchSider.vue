@@ -110,32 +110,11 @@ function handleReset() {
 
 <template>
   <div class="flex flex-col h-full min-h-0 overflow-hidden">
-    <!-- 可滚动主体：1. 排序方式 → 2. 内容检索 → 3. 属性筛选 → 4. 标签筛选（均支持展开/折叠） -->
+    <!-- 可滚动主体：1. 内容 → 2. 属性 → 3. 排序 → 4. 标签（均支持展开/折叠） -->
     <div class="flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
       <n-collapse v-model:expanded-names="galleryStore.expandedSections" display-directive="show">
-        <!-- ① 排序方式 -->
-        <n-collapse-item title="排序方式" name="sort">
-          <div class="grid grid-cols-2 gap-2 pb-1">
-            <n-select
-              v-model:value="galleryStore.sortBy"
-              :options="sortOptions"
-              size="small"
-              :disabled="galleryStore.searchTab === 'IMAGE'"
-            />
-            <n-radio-group
-              v-model:value="galleryStore.sortDirection"
-              size="small"
-              class="radio-group-full"
-              :disabled="galleryStore.searchTab === 'IMAGE' || galleryStore.sortBy === 'random'"
-            >
-              <n-radio-button value="ASC">升序</n-radio-button>
-              <n-radio-button value="DESC">降序</n-radio-button>
-            </n-radio-group>
-          </div>
-        </n-collapse-item>
-
-        <!-- ② 文本 / 以图搜图（分段按钮 + v-show 零延迟瞬切，避免 Tab 动画卡顿） -->
-        <n-collapse-item title="内容检索" name="search">
+        <!-- ① 内容（分段按钮 + v-show 零延迟瞬切） -->
+        <n-collapse-item title="内容" name="search">
           <div class="space-y-2.5 pb-1">
             <n-radio-group
               v-model:value="galleryStore.searchTab"
@@ -150,8 +129,8 @@ function handleReset() {
               <n-input
                 v-model:value="galleryStore.query"
                 type="textarea"
-                :autosize="{ minRows: 2, maxRows: 4 }"
-                placeholder="描述画面内容、标题或文件名..."
+                :autosize="{ minRows: 2, maxRows: 5 }"
+                placeholder="描述画面或文件名..."
                 clearable
                 @keydown.enter.exact.prevent="handleSubmit"
                 @keydown.ctrl.enter.prevent="handleSubmit"
@@ -187,7 +166,7 @@ function handleReset() {
                 </template>
                 <template v-else>
                   <n-icon size="28" :depth="3" class="mb-1.5"><Archive24Regular /></n-icon>
-                  <n-text depth="3" class="text-xs">点击选择、拖入或粘贴参考图</n-text>
+                  <n-text depth="3" class="text-xs">点击、拖入或粘贴参考图</n-text>
                 </template>
                 <input ref="fileInputRef" type="file" accept="image/*" class="hidden" @change="handleFileInput" />
               </div>
@@ -211,8 +190,8 @@ function handleReset() {
           </div>
         </n-collapse-item>
 
-        <!-- ③ 属性筛选（文件大小、分辨率、画面方向、图片状态） -->
-        <n-collapse-item title="属性筛选" name="filters">
+        <!-- ② 属性（文件大小、分辨率、画面方向、图片状态） -->
+        <n-collapse-item title="属性" name="filters">
           <template #header-extra>
             <div v-if="galleryStore.activeAttributeFilterCount > 0" class="flex items-center gap-1.5" @click.stop>
               <span class="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] tabular-nums leading-none">
@@ -271,8 +250,29 @@ function handleReset() {
           </div>
         </n-collapse-item>
 
-        <!-- ④ 标签筛选（位于最下方，新增标签不影响上方控件） -->
-        <n-collapse-item title="标签筛选" name="tags">
+        <!-- ③ 排序 -->
+        <n-collapse-item title="排序" name="sort">
+          <div class="grid grid-cols-2 gap-2 pb-1">
+            <n-select
+              v-model:value="galleryStore.sortBy"
+              :options="sortOptions"
+              size="small"
+              :disabled="galleryStore.searchTab === 'IMAGE'"
+            />
+            <n-radio-group
+              v-model:value="galleryStore.sortDirection"
+              size="small"
+              class="radio-group-full"
+              :disabled="galleryStore.searchTab === 'IMAGE' || galleryStore.sortBy === 'random'"
+            >
+              <n-radio-button value="ASC">升序</n-radio-button>
+              <n-radio-button value="DESC">降序</n-radio-button>
+            </n-radio-group>
+          </div>
+        </n-collapse-item>
+
+        <!-- ④ 标签（位于最下方，新增标签不影响上方控件） -->
+        <n-collapse-item title="标签" name="tags">
           <template #header-extra>
             <div v-if="galleryStore.tags.length > 0" class="flex items-center gap-1.5" @click.stop>
               <span class="px-1.5 py-0.5 rounded-full bg-emerald-500/15 text-emerald-600 dark:text-emerald-400 text-[11px] tabular-nums leading-none">
@@ -308,10 +308,6 @@ function handleReset() {
                 </template>
                 {{ token.startsWith('-') ? '排除该标签（点击切换为包含）' : '包含该标签（点击切换为排除）' }}
               </n-tooltip>
-            </div>
-
-            <div v-else class="text-[11px] text-gray-400 dark:text-neutral-500 leading-relaxed">
-              输入标签后按回车或点击 + 加入列表，支持 -排除
             </div>
           </div>
         </n-collapse-item>

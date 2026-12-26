@@ -179,7 +179,7 @@ async function handleDelete(model: ModelCardDto) {
 
 <template>
   <n-scrollbar class="h-full">
-    <main class="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
+    <main class="mx-auto w-full max-w-5xl min-w-0 space-y-4 p-3.5 sm:p-6 box-border">
       <div>
         <h1 class="text-lg font-semibold m-0">模型与计算</h1>
         <n-text depth="3" class="text-xs mt-1 block">

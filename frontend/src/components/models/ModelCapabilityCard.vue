@@ -9,8 +9,6 @@ import {
   NIcon,
   NPopconfirm,
   NProgress,
-  NRadioButton,
-  NRadioGroup,
   NSelect,
   NSpace,
   NTag,
@@ -42,6 +40,14 @@ const queryClient = useQueryClient()
 
 const selectedModelId = ref<string | null>(null)
 const jobStatusFilter = ref<'ALL' | 'RUNNING' | 'PENDING' | 'FAILED' | 'COMPLETED'>('ALL')
+
+const jobFilterTabs = computed(() => [
+  { value: 'ALL' as const, label: '全部', count: totalJobCount.value },
+  { value: 'RUNNING' as const, label: '计算中', count: jobData.value?.runningCount ?? 0 },
+  { value: 'PENDING' as const, label: '排队', count: jobData.value?.pendingCount ?? 0 },
+  { value: 'FAILED' as const, label: '失败', count: jobData.value?.failedCount ?? 0 },
+  { value: 'COMPLETED' as const, label: '完成', count: jobData.value?.succeededCount ?? 0 },
+])
 
 // Auto-select active model (or first model) on load / when models change
 watch(
@@ -492,14 +498,18 @@ function jobStatusTag(status: ModelJobItem['status']): { label: string; type: 'd
             </span>
           </div>
 
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <n-radio-group v-model:value="jobStatusFilter" size="small">
-              <n-radio-button value="ALL">全部 ({{ totalJobCount }})</n-radio-button>
-              <n-radio-button value="RUNNING">计算中 ({{ jobData?.runningCount ?? 0 }})</n-radio-button>
-              <n-radio-button value="PENDING">排队 ({{ jobData?.pendingCount ?? 0 }})</n-radio-button>
-              <n-radio-button value="FAILED">失败 ({{ jobData?.failedCount ?? 0 }})</n-radio-button>
-              <n-radio-button value="COMPLETED">完成 ({{ jobData?.succeededCount ?? 0 }})</n-radio-button>
-            </n-radio-group>
+          <div class="flex flex-wrap items-center gap-1.5">
+            <n-button
+              v-for="tab in jobFilterTabs"
+              :key="tab.value"
+              size="tiny"
+              :type="jobStatusFilter === tab.value ? 'primary' : 'default'"
+              :secondary="jobStatusFilter === tab.value"
+              :quaternary="jobStatusFilter !== tab.value"
+              @click="jobStatusFilter = tab.value"
+            >
+              <span class="tabular-nums">{{ tab.label }} ({{ tab.count }})</span>
+            </n-button>
           </div>
         </div>
 

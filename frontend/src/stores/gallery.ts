@@ -100,7 +100,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   const sortDirection = ref<GallerySortDirection>('DESC')
 
   // Collapse sections state (preserved across route navigation)
-  const expandedSections = ref<string[]>(['sort', 'search', 'filters', 'tags'])
+  const expandedSections = ref<string[]>(['search', 'filters', 'sort', 'tags'])
 
   // Image search state (preserved across route navigation)
   const imageFile = shallowRef<File | null>(null)

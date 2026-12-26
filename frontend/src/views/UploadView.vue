@@ -7,8 +7,6 @@ import {
   NIcon,
   NPagination,
   NProgress,
-  NRadioButton,
-  NRadioGroup,
   NScrollbar,
   NSpace,
   NTag,
@@ -37,6 +35,14 @@ type FilterTab = 'ALL' | 'ACTIVE' | 'SUCCESS' | 'DUPLICATE' | 'FAILED'
 const statusFilter = ref<FilterTab>('ALL')
 const page = ref(1)
 const PAGE_SIZE = 50
+
+const statusFilterTabs = computed(() => [
+  { value: 'ALL' as const, label: '全部', count: uploadStore.totalCount },
+  { value: 'ACTIVE' as const, label: '进行中', count: uploadStore.activeTotalCount },
+  { value: 'SUCCESS' as const, label: '成功', count: uploadStore.successCount },
+  { value: 'DUPLICATE' as const, label: '重复', count: uploadStore.duplicateCount },
+  { value: 'FAILED' as const, label: '失败', count: uploadStore.failedCount },
+])
 
 const filteredTasks = computed(() => {
   switch (statusFilter.value) {
@@ -149,7 +155,7 @@ function handleRetryAllFailed() {
 
 <template>
   <n-scrollbar class="h-full">
-    <main class="mx-auto max-w-5xl space-y-4 p-4 sm:p-6">
+    <main class="mx-auto w-full max-w-5xl min-w-0 space-y-4 p-3.5 sm:p-6 box-border">
       <div class="flex flex-wrap items-baseline justify-between gap-2">
         <div>
           <h1 class="text-lg font-semibold m-0">图片上传</h1>
@@ -264,7 +270,7 @@ function handleRetryAllFailed() {
           </div>
 
           <div class="grid grid-cols-2 sm:grid-cols-5 gap-2 text-xs">
-            <div class="rounded bg-gray-50 dark:bg-neutral-900/70 border border-gray-200/80 dark:border-neutral-800 px-3 py-2">
+            <div class="col-span-2 sm:col-span-1 rounded bg-gray-50 dark:bg-neutral-900/70 border border-gray-200/80 dark:border-neutral-800 px-3 py-2">
               <div class="text-[11px] text-gray-500">总计</div>
               <div class="text-sm font-semibold tabular-nums mt-0.5">{{ uploadStore.totalCount }}</div>
             </div>
@@ -299,15 +305,21 @@ function handleRetryAllFailed() {
       <!-- 上传任务明细列表 -->
       <n-card size="small">
         <template #header>
-          <div class="flex flex-wrap items-center justify-between gap-2">
-            <span class="text-sm font-semibold">上传列表</span>
-            <n-radio-group v-model:value="statusFilter" size="small">
-              <n-radio-button value="ALL">全部 ({{ uploadStore.totalCount }})</n-radio-button>
-              <n-radio-button value="ACTIVE">进行中 ({{ uploadStore.activeTotalCount }})</n-radio-button>
-              <n-radio-button value="SUCCESS">成功 ({{ uploadStore.successCount }})</n-radio-button>
-              <n-radio-button value="DUPLICATE">重复 ({{ uploadStore.duplicateCount }})</n-radio-button>
-              <n-radio-button value="FAILED">失败 ({{ uploadStore.failedCount }})</n-radio-button>
-            </n-radio-group>
+          <div class="flex flex-col sm:flex-row sm:items-center sm:justify-between gap-2">
+            <span class="text-sm font-semibold shrink-0">上传列表</span>
+            <div class="flex flex-wrap items-center gap-1.5">
+              <n-button
+                v-for="tab in statusFilterTabs"
+                :key="tab.value"
+                size="tiny"
+                :type="statusFilter === tab.value ? 'primary' : 'default'"
+                :secondary="statusFilter === tab.value"
+                :quaternary="statusFilter !== tab.value"
+                @click="statusFilter = tab.value"
+              >
+                <span class="tabular-nums">{{ tab.label }} ({{ tab.count }})</span>
+              </n-button>
+            </div>
           </div>
         </template>
 

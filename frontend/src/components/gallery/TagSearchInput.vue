@@ -1,6 +1,6 @@
 <script setup lang="ts">
 import { onUnmounted, ref } from 'vue'
-import { NAutoComplete, NButton, NIcon, NInputGroup, type AutoCompleteOption } from 'naive-ui'
+import { NAutoComplete, NButton, NIcon, NInput, type AutoCompleteOption } from 'naive-ui'
 import { AddOutline } from '@vicons/ionicons5'
 import { tagsApi } from '../../api/settings'
 
@@ -9,7 +9,7 @@ const props = withDefaults(
     placeholder?: string
   }>(),
   {
-    placeholder: '输入标签（-排除），回车添加',
+    placeholder: '输入标签，-排除',
   }
 )
 
@@ -28,7 +28,7 @@ onUnmounted(() => {
 })
 
 function commitDraft() {
-  const val = draft.value.trim()
+  const val = (draft.value ?? '').trim()
   if (!val) return
   emit('add', val)
   draft.value = ''
@@ -38,8 +38,7 @@ function commitDraft() {
 function handleSelect(selected: string | number) {
   const val = String(selected).trim()
   if (!val) return
-  // If user typed multiple tokens before selecting the last one, preserve earlier tokens too
-  const parts = draft.value.trim().split(/\s+/)
+  const parts = (draft.value ?? '').trim().split(/\s+/).filter(Boolean)
   if (parts.length > 1) {
     parts.pop()
     emit('add', `${parts.join(' ')} ${val}`)
@@ -93,13 +92,12 @@ async function searchTags(query: string, isExclude: boolean) {
 function handleKeydown(e: KeyboardEvent) {
   if (e.key === 'Enter' && (e.ctrlKey || e.metaKey)) {
     e.preventDefault()
-    if (draft.value.trim()) commitDraft()
+    if ((draft.value ?? '').trim()) commitDraft()
     emit('submit')
     return
   }
   if (e.key === 'Enter' && !e.shiftKey) {
-    // When dropdown has no options, commit directly; when options exist, NAutoComplete handles Enter -> @select
-    if (tagOptions.value.length === 0 && draft.value.trim()) {
+    if (tagOptions.value.length === 0 && (draft.value ?? '').trim()) {
       e.preventDefault()
       commitDraft()
     }
@@ -108,29 +106,43 @@ function handleKeydown(e: KeyboardEvent) {
 </script>
 
 <template>
-  <n-input-group>
+  <div class="space-y-1.5">
     <n-auto-complete
       :value="draft"
       :options="tagOptions"
-      :placeholder="props.placeholder"
       :loading="isLoading"
-      size="small"
-      clearable
       clear-after-select
-      class="flex-1"
+      class="w-full"
       @update:value="handleUpdateValue"
       @select="handleSelect"
-      @keydown="handleKeydown"
-    />
-    <n-button
-      size="small"
-      type="primary"
-      secondary
-      :disabled="!(draft || '').trim()"
-      aria-label="添加筛选标签"
-      @click="commitDraft"
     >
-      <template #icon><n-icon :component="AddOutline" /></template>
-    </n-button>
-  </n-input-group>
+      <template #default="{ handleInput, handleBlur, handleFocus, value }">
+        <n-input
+          type="textarea"
+          :value="value"
+          :placeholder="props.placeholder"
+          :autosize="{ minRows: 2, maxRows: 5 }"
+          clearable
+          @input="handleInput"
+          @focus="handleFocus"
+          @blur="handleBlur"
+          @keydown="handleKeydown"
+        />
+      </template>
+    </n-auto-complete>
+
+    <div class="flex items-center justify-between gap-2">
+      <span class="text-[11px] text-gray-400 dark:text-neutral-500">回车添加，支持空格批量粘贴</span>
+      <n-button
+        size="tiny"
+        type="primary"
+        secondary
+        :disabled="!(draft || '').trim()"
+        @click="commitDraft"
+      >
+        <template #icon><n-icon :component="AddOutline" /></template>
+        添加
+      </n-button>
+    </div>
+  </div>
 </template>
