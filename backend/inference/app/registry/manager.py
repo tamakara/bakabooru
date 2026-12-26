@@ -9,7 +9,9 @@ from typing import Any
 from app.adapters.base import BaseEmbeddingAdapter, BaseModelAdapter, BaseTaggerAdapter, ModelSpec
 from app.adapters.cl_tagger_v2 import ClTaggerV2Adapter
 from app.adapters.dual_encoder import DualEncoderOnnxAdapter
+from app.core.concurrency import get_model_runtime_counts
 from app.core.device import resolve_ort_providers
+from app.core.metrics import get_directory_size_bytes, get_gpu_memory_info, get_process_rss_bytes
 from app.core.settings import settings
 from app.registry.catalog import MODEL_CATALOG
 from app.registry.downloader import ModelDownloader
@@ -32,6 +34,7 @@ class ModelRegistry:
         self._loaded: dict[str, BaseModelAdapter] = {}
         self._load_states: dict[str, str] = {}  # UNLOADED | LOADING | LOADED | FAILED
         self._load_errors: dict[str, str] = {}
+        self._runtime_memory_bytes: dict[str, int] = {}
         self._device: str = "cpu"
         self._providers: list[str] = ["CPUExecutionProvider"]
         self._ready: bool = False
@@ -83,16 +86,29 @@ class ModelRegistry:
             raise KeyError(f"Unknown model: {model_id}")
         return spec
 
+    def get_runtime_info(self) -> dict[str, Any]:
+        gpu = get_gpu_memory_info() if self._device == "cuda" else None
+        return {
+            "device": self._device,
+            "gpuName": gpu["gpuName"] if gpu else None,
+            "vramUsedBytes": gpu["vramUsedBytes"] if gpu else 0,
+            "vramTotalBytes": gpu["vramTotalBytes"] if gpu else 0,
+            "processRssBytes": get_process_rss_bytes(),
+        }
+
     def list_models(self) -> list[dict[str, Any]]:
         items: list[dict[str, Any]] = []
         with self._state_lock:
             loaded_ids = set(self._loaded.keys())
             load_states = dict(self._load_states)
             load_errors = dict(self._load_errors)
+            mem_bytes = dict(self._runtime_memory_bytes)
         for spec in MODEL_CATALOG.values():
             prog = self._downloader.get_progress(spec)
             loaded = spec.id in loaded_ids
             load_state = "LOADED" if loaded else load_states.get(spec.id, "UNLOADED")
+            active_reqs, queued_reqs = get_model_runtime_counts(spec.id)
+            disk_bytes = get_directory_size_bytes(self._downloader.model_dir(spec.id)) if prog.state == "READY" else 0
             items.append(
                 {
                     "id": spec.id,
@@ -114,6 +130,10 @@ class ModelRegistry:
                     "totalBytes": prog.total_bytes,
                     "currentFile": prog.current_file,
                     "errorMessage": prog.error,
+                    "diskBytes": disk_bytes,
+                    "runtimeMemoryBytes": mem_bytes.get(spec.id, 0) if loaded else 0,
+                    "activeRequests": active_reqs,
+                    "queuedRequests": queued_reqs,
                 }
             )
         return items
@@ -173,8 +193,8 @@ class ModelRegistry:
                 self._load_states[model_id] = "LOADING"
                 self._load_errors.pop(model_id, None)
 
-            # Instantiate new adapter before evicting the running model of the same type
-            # so active traffic is uninterrupted and a load failure preserves the running model.
+            # Measure memory delta around adapter instantiation to report real VRAM/RAM footprint
+            mem_before = self._sample_device_memory_bytes()
             try:
                 adapter = self._instantiate_adapter(spec)
             except Exception as first_exc:
@@ -184,6 +204,7 @@ class ModelRegistry:
                         model_id,
                         spec.type,
                     )
+                    mem_before = self._sample_device_memory_bytes()
                     try:
                         adapter = self._instantiate_adapter(spec)
                     except Exception as retry_exc:
@@ -197,13 +218,24 @@ class ModelRegistry:
                         self._load_errors[model_id] = f"模型加载失败：{first_exc}"
                     raise
 
+            mem_after = self._sample_device_memory_bytes()
+            delta_bytes = max(0, mem_after - mem_before)
+
             # Atomic swap: activate the new adapter and release previous same-type models to keep VRAM lean.
             with self._state_lock:
                 self._loaded[model_id] = adapter
                 self._load_states[model_id] = "LOADED"
                 self._load_errors.pop(model_id, None)
+                self._runtime_memory_bytes[model_id] = delta_bytes
             self._unload_other_same_type(spec.type, model_id)
         return self.get_model_info(model_id)
+
+    def _sample_device_memory_bytes(self) -> int:
+        if self._device == "cuda":
+            gpu = get_gpu_memory_info(force_refresh=True)
+            if gpu:
+                return int(gpu["vramUsedBytes"])
+        return get_process_rss_bytes()
 
     def _unload_other_same_type(self, model_type: str, keep_model_id: str) -> bool:
         unloaded_any = False
@@ -214,6 +246,7 @@ class ModelRegistry:
                     other_adapter.close()
                     del self._loaded[other_id]
                     self._load_states[other_id] = "UNLOADED"
+                    self._runtime_memory_bytes.pop(other_id, None)
                     unloaded_any = True
         if unloaded_any:
             gc.collect()
@@ -235,6 +268,7 @@ class ModelRegistry:
                     gc.collect()
                 self._load_states[model_id] = "UNLOADED"
                 self._load_errors.pop(model_id, None)
+                self._runtime_memory_bytes.pop(model_id, None)
         return self.get_model_info(model_id)
 
     def delete_model(self, model_id: str) -> dict[str, Any]:

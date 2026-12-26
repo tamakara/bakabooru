@@ -15,6 +15,14 @@ public interface AnalysisJobRepository extends JpaRepository<AnalysisJob, Long> 
 
     long countByStatus(AnalysisJobStatus status);
 
+    @Query("""
+            SELECT j.modelId, j.status, COUNT(j)
+            FROM AnalysisJob j
+            WHERE j.status IN :statuses
+            GROUP BY j.modelId, j.status
+            """)
+    List<Object[]> countGroupedByModelAndStatus(@Param("statuses") List<AnalysisJobStatus> statuses);
+
     List<AnalysisJob> findTop20ByStatusOrderByUpdatedAtDesc(AnalysisJobStatus status);
 
     List<AnalysisJob> findByStatus(AnalysisJobStatus status);

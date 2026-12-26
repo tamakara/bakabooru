@@ -15,6 +15,7 @@ import {
 } from 'naive-ui'
 import {
   ArrowUpload24Regular as UploadIcon,
+  Cube24Regular as ModelIcon,
   DoorArrowRight20Regular as LogoutIcon,
   Folder24Regular as FolderIcon,
   Image24Regular as GalleryIcon,
@@ -49,6 +50,11 @@ const menuOptions: MenuOption[] = [
     label: () => h(RouterLink, { to: '/gallery' }, { default: () => '图库' }),
     key: 'gallery',
     icon: renderIcon(GalleryIcon),
+  },
+  {
+    label: () => h(RouterLink, { to: '/models' }, { default: () => '模型' }),
+    key: 'models',
+    icon: renderIcon(ModelIcon),
   },
   {
     label: () => h(RouterLink, { to: '/settings' }, { default: () => '设置' }),

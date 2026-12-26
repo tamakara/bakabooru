@@ -2,11 +2,18 @@ package com.tamakara.bakabooru.module.model.service;
 
 import com.fasterxml.jackson.databind.JsonNode;
 import com.fasterxml.jackson.databind.ObjectMapper;
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus;
+import com.tamakara.bakabooru.module.analysis.repository.AnalysisJobRepository;
 import com.tamakara.bakabooru.module.auth.service.AuthService;
+import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.model.client.InferenceClient;
 import com.tamakara.bakabooru.module.model.client.InferenceClient.RemoteModelInfo;
+import com.tamakara.bakabooru.module.model.client.InferenceClient.RemoteRuntimeInfo;
 import com.tamakara.bakabooru.module.model.dto.BootstrapStatusDto;
 import com.tamakara.bakabooru.module.model.dto.BootstrapStatusDto.BootstrapModelItemDto;
+import com.tamakara.bakabooru.module.model.dto.ModelOverviewDto;
+import com.tamakara.bakabooru.module.model.dto.ModelOverviewDto.ModelCardDto;
+import com.tamakara.bakabooru.module.model.dto.ModelOverviewDto.RuntimeOverviewDto;
 import com.tamakara.bakabooru.module.setting.service.SettingService;
 import lombok.RequiredArgsConstructor;
 import lombok.extern.slf4j.Slf4j;
@@ -14,12 +21,16 @@ import org.springframework.boot.context.event.ApplicationReadyEvent;
 import org.springframework.context.event.EventListener;
 import org.springframework.stereotype.Service;
 import org.springframework.util.StringUtils;
+import org.springframework.web.client.RestClientException;
 import org.springframework.web.client.RestClientResponseException;
 
+import java.util.HashMap;
 import java.util.List;
 import java.util.Map;
+import java.util.NoSuchElementException;
 import java.util.concurrent.ConcurrentHashMap;
 import java.util.concurrent.atomic.AtomicBoolean;
+import java.util.concurrent.atomic.AtomicLong;
 import java.util.concurrent.atomic.AtomicReference;
 
 @Slf4j
@@ -46,16 +57,32 @@ public class ModelService {
     private static final long DOWNLOAD_POLL_MS = 1000L;
     private static final ObjectMapper OBJECT_MAPPER = new ObjectMapper();
 
+    private record PendingActivation(String modelId, long seq) {
+    }
+
+    private record JobCounts(long pending, long running, long failed) {
+        static final JobCounts ZERO = new JobCounts(0, 0, 0);
+    }
+
     private final InferenceClient client;
     private final SettingService settingService;
     private final AuthService authService;
+    private final ImageRepository imageRepository;
+    private final AnalysisJobRepository analysisJobRepository;
 
+    // Startup bootstrap state
     private final AtomicBoolean bootstrapRunning = new AtomicBoolean(false);
     private final AtomicReference<String> phase = new AtomicReference<>("WAITING_SETUP");
     private final AtomicReference<String> bootstrapError = new AtomicReference<>(null);
     private final AtomicReference<String> loadingModelId = new AtomicReference<>(null);
     private final AtomicReference<List<RemoteModelInfo>> lastKnownRemoteModels = new AtomicReference<>(List.of());
+    private final AtomicReference<RemoteRuntimeInfo> lastKnownRuntime = new AtomicReference<>(null);
     private final ConcurrentHashMap<String, String> modelErrors = new ConcurrentHashMap<>();
+
+    // Per-type manual activation state (for /models management page)
+    private final ConcurrentHashMap<String, PendingActivation> activatingByType = new ConcurrentHashMap<>();
+    private final ConcurrentHashMap<String, String> activationErrors = new ConcurrentHashMap<>();
+    private final AtomicLong activationSeq = new AtomicLong(0);
 
     public Integer dimensionOf(String modelId) {
         return modelId == null ? null : MODEL_DIMENSIONS.get(modelId);
@@ -93,10 +120,8 @@ public class ModelService {
         }
     }
 
-    /**
-     * Triggers the asynchronous startup pipeline (connect -> download missing models -> load into VRAM -> READY).
-     * Safe to invoke multiple times; concurrent invocations coalesce cleanly.
-     */
+    // ==================== Startup Bootstrap Pipeline ====================
+
     public BootstrapStatusDto triggerBootstrap() {
         if (isSystemReady()) {
             return getBootstrapStatus();
@@ -133,7 +158,6 @@ public class ModelService {
         String currentPhase = phase.get();
         boolean hasToken = StringUtils.hasText(settingService.getHfToken());
 
-        // If initialized and not yet running/ready/failed, kick off bootstrap lazily (e.g. after setup or hot reload)
         if ("WAITING_SETUP".equals(currentPhase) && authService.isInitialized()) {
             triggerBootstrap();
             currentPhase = phase.get();
@@ -154,9 +178,299 @@ public class ModelService {
         );
     }
 
+    // ==================== Model Management Overview & Controls (/models) ====================
+
+    public ModelOverviewDto getOverview() {
+        boolean reachable = true;
+        List<RemoteModelInfo> remote;
+        RemoteRuntimeInfo runtimeInfo;
+
+        try {
+            remote = fetchRemoteModelsResilient();
+            runtimeInfo = fetchRuntimeInfoResilient();
+        } catch (RestClientException ex) {
+            reachable = false;
+            remote = lastKnownRemoteModels.get();
+            runtimeInfo = lastKnownRuntime.get();
+        }
+
+        String activeEmb = settingService.getActiveEmbeddingId();
+        String activeTagger = settingService.getActiveTaggerId();
+        long totalImages = imageRepository.count();
+        long taggedImages = totalImages > 0 ? imageRepository.countImagesWithAiTags() : 0L;
+        Map<String, JobCounts> jobsByModel = loadJobCountsByModel();
+
+        List<ModelCardDto> cards = remote.stream()
+                .map(item -> toCardDto(item, activeEmb, activeTagger, totalImages, taggedImages,
+                        jobsByModel.getOrDefault(item.id(), JobCounts.ZERO)))
+                .toList();
+
+        long totalDiskBytes = remote.stream().mapToLong(RemoteModelInfo::diskBytes).sum();
+        RuntimeOverviewDto runtimeDto = new RuntimeOverviewDto(
+                runtimeInfo != null && StringUtils.hasText(runtimeInfo.device()) ? runtimeInfo.device() : "unknown",
+                runtimeInfo != null ? runtimeInfo.gpuName() : null,
+                runtimeInfo != null ? runtimeInfo.vramUsedBytes() : 0L,
+                runtimeInfo != null ? runtimeInfo.vramTotalBytes() : 0L,
+                runtimeInfo != null ? runtimeInfo.processRssBytes() : 0L,
+                totalDiskBytes,
+                reachable
+        );
+        return new ModelOverviewDto(runtimeDto, cards);
+    }
+
+    public ModelCardDto download(String modelId) {
+        String hfToken = settingService.getHfToken();
+        RemoteModelInfo remote = client.downloadModel(modelId, hfToken, false);
+        updateCachedModel(remote, false);
+        return buildSingleCard(remote);
+    }
+
+    public ModelCardDto enable(String modelId) {
+        List<RemoteModelInfo> remoteList = fetchRemoteModelsResilient();
+        RemoteModelInfo target = remoteList.stream()
+                .filter(m -> modelId.equals(m.id()))
+                .findFirst()
+                .orElseThrow(() -> new NoSuchElementException("模型不存在: " + modelId));
+        if (!"READY".equalsIgnoreCase(target.state())) {
+            throw new IllegalStateException("请先等待模型下载完成后再启用");
+        }
+
+        String normalizedType = normalizeType(target.type());
+        String settingKey = "TAGGER".equals(normalizedType)
+                ? SettingService.ACTIVE_TAGGER_ID
+                : SettingService.ACTIVE_EMBEDDING_ID;
+
+        PendingActivation existing = activatingByType.get(normalizedType);
+        if (existing != null) {
+            if (existing.modelId().equals(target.id())) {
+                return buildSingleCard(target);
+            }
+            throw new IllegalStateException("同类模型正在启动中，请等待当前启动完成");
+        }
+
+        activationErrors.remove(target.id());
+
+        if (target.loaded()) {
+            settingService.upsert(settingKey, target.id());
+            return buildSingleCard(target);
+        }
+
+        PendingActivation pending = new PendingActivation(target.id(), activationSeq.incrementAndGet());
+        PendingActivation race = activatingByType.putIfAbsent(normalizedType, pending);
+        if (race != null) {
+            if (race.modelId().equals(target.id())) {
+                return buildSingleCard(target);
+            }
+            throw new IllegalStateException("同类模型正在启动中，请等待当前启动完成");
+        }
+
+        Thread.ofVirtual()
+                .name("model-activate-" + target.id())
+                .start(() -> executeActivation(target.id(), normalizedType, settingKey, pending));
+
+        return buildSingleCard(target);
+    }
+
+    public ModelCardDto disable(String modelId) {
+        cancelPendingActivation(modelId);
+        activationErrors.remove(modelId);
+
+        if (modelId.equals(settingService.getActiveEmbeddingId())) {
+            settingService.upsert(SettingService.ACTIVE_EMBEDDING_ID, "");
+        }
+        if (modelId.equals(settingService.getActiveTaggerId())) {
+            settingService.upsert(SettingService.ACTIVE_TAGGER_ID, "");
+        }
+        RemoteModelInfo info = client.unloadModel(modelId);
+        updateCachedModel(info, false);
+        return buildSingleCard(info);
+    }
+
+    public ModelCardDto delete(String modelId) {
+        if (isActivatingAnyType(modelId)) {
+            throw new IllegalStateException("模型正在启动中，请等待启动完成后再删除");
+        }
+        activationErrors.remove(modelId);
+
+        if (modelId.equals(settingService.getActiveEmbeddingId())) {
+            settingService.upsert(SettingService.ACTIVE_EMBEDDING_ID, "");
+        }
+        if (modelId.equals(settingService.getActiveTaggerId())) {
+            settingService.upsert(SettingService.ACTIVE_TAGGER_ID, "");
+        }
+        RemoteModelInfo info = client.deleteModel(modelId);
+        updateCachedModel(info, false);
+        return buildSingleCard(info);
+    }
+
+    // ==================== Internal Helpers ====================
+
+    private void executeActivation(String modelId, String normalizedType, String settingKey, PendingActivation pending) {
+        try {
+            RemoteModelInfo loadedInfo = client.loadModelBlocking(modelId);
+            if (loadedInfo != null) {
+                updateCachedModel(loadedInfo, true);
+            }
+            if (pending.equals(activatingByType.get(normalizedType))) {
+                settingService.upsert(settingKey, modelId);
+                activationErrors.remove(modelId);
+                log.info("Model {} loaded and switched as active {}", modelId, normalizedType);
+            }
+        } catch (Exception ex) {
+            String errMsg = extractError(ex);
+            activationErrors.put(modelId, errMsg);
+            log.warn("Model {} activation failed (active model unchanged): {}", modelId, errMsg);
+        } finally {
+            activatingByType.remove(normalizedType, pending);
+        }
+    }
+
+    private List<RemoteModelInfo> fetchRemoteModelsResilient() {
+        List<RemoteModelInfo> cached = lastKnownRemoteModels.get();
+        boolean hasActivating = !activatingByType.isEmpty() || loadingModelId.get() != null;
+        boolean hasDownloading = cached != null && cached.stream().anyMatch(m -> "DOWNLOADING".equalsIgnoreCase(m.state()));
+
+        if (hasActivating && !hasDownloading && cached != null && !cached.isEmpty()) {
+            return cached;
+        }
+
+        try {
+            List<RemoteModelInfo> fresh = client.listModels();
+            lastKnownRemoteModels.set(fresh);
+            return fresh;
+        } catch (RestClientException ex) {
+            if (hasActivating && cached != null && !cached.isEmpty()) {
+                log.debug("Inference busy loading model, serving cached model snapshot");
+                return cached;
+            }
+            throw ex;
+        }
+    }
+
+    private RemoteRuntimeInfo fetchRuntimeInfoResilient() {
+        boolean hasActivating = !activatingByType.isEmpty() || loadingModelId.get() != null;
+        RemoteRuntimeInfo cached = lastKnownRuntime.get();
+        if (hasActivating && cached != null) {
+            return cached;
+        }
+        try {
+            RemoteRuntimeInfo fresh = client.getRuntimeInfo();
+            if (fresh != null) {
+                lastKnownRuntime.set(fresh);
+            }
+            return fresh;
+        } catch (Exception ex) {
+            return cached;
+        }
+    }
+
+    private Map<String, JobCounts> loadJobCountsByModel() {
+        List<Object[]> rows = analysisJobRepository.countGroupedByModelAndStatus(
+                List.of(AnalysisJobStatus.PENDING, AnalysisJobStatus.RUNNING, AnalysisJobStatus.FAILED)
+        );
+        Map<String, long[]> acc = new HashMap<>();
+        for (Object[] row : rows) {
+            if (row == null || row.length < 3 || row[0] == null || row[1] == null) continue;
+            String modelId = String.valueOf(row[0]);
+            AnalysisJobStatus status = (AnalysisJobStatus) row[1];
+            long count = ((Number) row[2]).longValue();
+            long[] bucket = acc.computeIfAbsent(modelId, k -> new long[3]);
+            if (status == AnalysisJobStatus.PENDING) bucket[0] = count;
+            else if (status == AnalysisJobStatus.RUNNING) bucket[1] = count;
+            else if (status == AnalysisJobStatus.FAILED) bucket[2] = count;
+        }
+        Map<String, JobCounts> result = new HashMap<>();
+        acc.forEach((k, v) -> result.put(k, new JobCounts(v[0], v[1], v[2])));
+        return result;
+    }
+
+    private ModelCardDto buildSingleCard(RemoteModelInfo item) {
+        long totalImages = imageRepository.count();
+        long taggedImages = totalImages > 0 ? imageRepository.countImagesWithAiTags() : 0L;
+        JobCounts counts = loadJobCountsByModel().getOrDefault(item.id(), JobCounts.ZERO);
+        return toCardDto(item, settingService.getActiveEmbeddingId(), settingService.getActiveTaggerId(),
+                totalImages, taggedImages, counts);
+    }
+
+    private ModelCardDto toCardDto(
+            RemoteModelInfo item,
+            String activeEmb,
+            String activeTagger,
+            long totalImages,
+            long taggedImages,
+            JobCounts jobCounts
+    ) {
+        boolean isTagger = "TAGGER".equalsIgnoreCase(item.type());
+        boolean active = isTagger ? item.id().equals(activeTagger) : item.id().equals(activeEmb);
+        boolean activating = isActivating(item.id(), item.type());
+
+        if (item.loaded()) {
+            activationErrors.remove(item.id());
+        }
+
+        String loadState;
+        if (activating) {
+            loadState = "LOADING";
+        } else if (item.loadState() != null) {
+            loadState = item.loadState();
+        } else {
+            loadState = item.loaded() ? "LOADED" : "UNLOADED";
+        }
+
+        String loadError = null;
+        if (!activating) {
+            if (StringUtils.hasText(item.loadError())) {
+                loadError = item.loadError();
+            } else if (activationErrors.containsKey(item.id())) {
+                loadError = activationErrors.get(item.id());
+                if ("UNLOADED".equals(loadState)) {
+                    loadState = "FAILED";
+                }
+            }
+        }
+
+        long indexed = isTagger
+                ? taggedImages
+                : (totalImages > 0 ? imageRepository.countIndexedForModel(item.id()) : 0L);
+
+        boolean computing = item.activeRequests() > 0 || jobCounts.running() > 0;
+
+        return new ModelCardDto(
+                item.id(),
+                item.name(),
+                item.type(),
+                item.dimension(),
+                item.requiresAuth(),
+                item.description(),
+                item.languages() == null ? List.of() : item.languages(),
+                item.vramHint(),
+                item.huggingFaceUrl(),
+                item.state(),
+                item.loaded(),
+                loadState,
+                loadError,
+                active,
+                activating,
+                item.downloadProgress(),
+                item.downloadedBytes(),
+                item.totalBytes(),
+                item.currentFile(),
+                item.errorMessage(),
+                item.diskBytes(),
+                item.runtimeMemoryBytes(),
+                computing,
+                item.activeRequests(),
+                item.queuedRequests(),
+                jobCounts.pending(),
+                jobCounts.running(),
+                jobCounts.failed(),
+                indexed,
+                totalImages
+        );
+    }
+
     private void runBootstrapPipeline() {
         try {
-            // 1. Wait for inference service to become reachable
             List<RemoteModelInfo> models = waitForInference();
             if (models == null) {
                 failBootstrap("无法连接到推理服务，请检查 inference 容器是否正常运行");
@@ -167,14 +481,13 @@ public class ModelService {
                 return;
             }
             lastKnownRemoteModels.set(models);
+            fetchRuntimeInfoResilient();
 
-            // Fast path: everything already downloaded & loaded (e.g. inference stayed up across app restart)
             if (allDownloaded(models) && allLoaded(models)) {
                 commitReady();
                 return;
             }
 
-            // 2. Download all missing models first (before ONNX session creation holds Python GIL)
             if (!allDownloaded(models)) {
                 phase.set("DOWNLOADING");
                 String hfToken = settingService.getHfToken();
@@ -186,7 +499,7 @@ public class ModelService {
                     }
                     try {
                         RemoteModelInfo started = client.downloadModel(m.id(), hfToken, false);
-                        updateCachedModel(started);
+                        updateCachedModel(started, false);
                     } catch (Exception ex) {
                         String msg = extractError(ex);
                         modelErrors.put(m.id(), msg);
@@ -195,7 +508,6 @@ public class ModelService {
                     }
                 }
 
-                // Poll download progress until no model is downloading
                 while (true) {
                     sleepQuietly(DOWNLOAD_POLL_MS);
                     try {
@@ -227,7 +539,6 @@ public class ModelService {
                 }
             }
 
-            // 3. Load all models sequentially into GPU/CPU VRAM (serving cached snapshot to /boot during GIL hold)
             phase.set("LOADING");
             for (RemoteModelInfo m : models) {
                 if (m.loaded()) {
@@ -237,7 +548,7 @@ public class ModelService {
                 try {
                     RemoteModelInfo loaded = client.loadModelBlocking(m.id());
                     if (loaded != null) {
-                        updateCachedModel(loaded);
+                        updateCachedModel(loaded, false);
                     }
                 } catch (Exception ex) {
                     String msg = extractError(ex);
@@ -250,9 +561,9 @@ public class ModelService {
                 }
             }
 
-            // Final confirmation snapshot
             try {
                 lastKnownRemoteModels.set(client.listModels());
+                fetchRuntimeInfoResilient();
             } catch (Exception ignored) {
                 // Keep updated cached snapshot
             }
@@ -282,8 +593,12 @@ public class ModelService {
     }
 
     private void commitReady() {
-        settingService.upsert(SettingService.ACTIVE_EMBEDDING_ID, DEFAULT_EMBEDDING_ID);
-        settingService.upsert(SettingService.ACTIVE_TAGGER_ID, DEFAULT_TAGGER_ID);
+        if (!StringUtils.hasText(settingService.getActiveEmbeddingId())) {
+            settingService.upsert(SettingService.ACTIVE_EMBEDDING_ID, DEFAULT_EMBEDDING_ID);
+        }
+        if (!StringUtils.hasText(settingService.getActiveTaggerId())) {
+            settingService.upsert(SettingService.ACTIVE_TAGGER_ID, DEFAULT_TAGGER_ID);
+        }
         bootstrapError.set(null);
         modelErrors.clear();
         phase.set("READY");
@@ -304,13 +619,50 @@ public class ModelService {
         return !models.isEmpty() && models.stream().allMatch(RemoteModelInfo::loaded);
     }
 
-    private void updateCachedModel(RemoteModelInfo updated) {
+    private void updateCachedModel(RemoteModelInfo updated, boolean unloadOtherSameType) {
         if (updated == null) {
             return;
         }
         lastKnownRemoteModels.updateAndGet(current -> current.stream()
-                .map(item -> item.id().equals(updated.id()) ? updated : item)
+                .map(item -> {
+                    if (item.id().equals(updated.id())) {
+                        return updated;
+                    }
+                    if (unloadOtherSameType && normalizeType(item.type()).equals(normalizeType(updated.type())) && item.loaded()) {
+                        return new RemoteModelInfo(
+                                item.id(), item.name(), item.type(), item.dimension(),
+                                item.defaultThreshold(), item.requiresAuth(),
+                                item.description(), item.languages(), item.vramHint(),
+                                item.huggingFaceUrl(), item.state(),
+                                false, "UNLOADED", item.loadError(), item.downloadProgress(),
+                                item.downloadedBytes(), item.totalBytes(), item.currentFile(), item.errorMessage(),
+                                item.diskBytes(), 0L, 0, 0
+                        );
+                    }
+                    return item;
+                })
                 .toList());
+    }
+
+    private void cancelPendingActivation(String modelId) {
+        activatingByType.forEach((type, pending) -> {
+            if (pending.modelId().equals(modelId)) {
+                activatingByType.remove(type, pending);
+            }
+        });
+    }
+
+    private boolean isActivating(String modelId, String modelType) {
+        PendingActivation pending = activatingByType.get(normalizeType(modelType));
+        return pending != null && pending.modelId().equals(modelId);
+    }
+
+    private boolean isActivatingAnyType(String modelId) {
+        return activatingByType.values().stream().anyMatch(p -> p.modelId().equals(modelId));
+    }
+
+    private static String normalizeType(String type) {
+        return "TAGGER".equalsIgnoreCase(type) ? "TAGGER" : "EMBEDDING";
     }
 
     private BootstrapModelItemDto toBootstrapItem(RemoteModelInfo item, String activeLoadingId) {

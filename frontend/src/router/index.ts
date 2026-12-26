@@ -6,6 +6,7 @@ const router = createRouter({
   routes: [
     { path: '/', redirect: '/gallery' },
     { path: '/gallery', name: 'gallery', component: () => import('../views/GalleryView.vue') },
+    { path: '/models', name: 'models', component: () => import('../views/ModelsView.vue') },
     { path: '/settings', name: 'settings', component: () => import('../views/SettingsView.vue') },
     { path: '/login', name: 'login', component: () => import('../views/LoginView.vue') },
     { path: '/boot', name: 'boot', component: () => import('../views/BootView.vue') },

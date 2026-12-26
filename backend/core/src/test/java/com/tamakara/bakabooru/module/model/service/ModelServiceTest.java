@@ -1,9 +1,14 @@
 package com.tamakara.bakabooru.module.model.service;
 
+import com.tamakara.bakabooru.module.analysis.entity.AnalysisJobStatus;
+import com.tamakara.bakabooru.module.analysis.repository.AnalysisJobRepository;
 import com.tamakara.bakabooru.module.auth.service.AuthService;
+import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.model.client.InferenceClient;
 import com.tamakara.bakabooru.module.model.client.InferenceClient.RemoteModelInfo;
+import com.tamakara.bakabooru.module.model.client.InferenceClient.RemoteRuntimeInfo;
 import com.tamakara.bakabooru.module.model.dto.BootstrapStatusDto;
+import com.tamakara.bakabooru.module.model.dto.ModelOverviewDto;
 import com.tamakara.bakabooru.module.setting.service.SettingService;
 import org.junit.jupiter.api.BeforeEach;
 import org.junit.jupiter.api.Test;
@@ -32,6 +37,10 @@ class ModelServiceTest {
     private SettingService settingService;
     @Mock
     private AuthService authService;
+    @Mock
+    private ImageRepository imageRepository;
+    @Mock
+    private AnalysisJobRepository analysisJobRepository;
 
     private ModelService modelService;
     private Map<String, String> settings;
@@ -44,20 +53,29 @@ class ModelServiceTest {
         lenient().when(authService.isInitialized()).thenReturn(true);
         lenient().when(settingService.getHfToken())
                 .thenAnswer(inv -> settings.getOrDefault(SettingService.HF_TOKEN, ""));
+        lenient().when(settingService.getActiveEmbeddingId())
+                .thenAnswer(inv -> settings.getOrDefault(SettingService.ACTIVE_EMBEDDING_ID, ""));
+        lenient().when(settingService.getActiveTaggerId())
+                .thenAnswer(inv -> settings.getOrDefault(SettingService.ACTIVE_TAGGER_ID, ""));
         lenient().doAnswer(inv -> {
             settings.put(inv.getArgument(0), inv.getArgument(1));
             return null;
         }).when(settingService).upsert(anyString(), anyString());
+        lenient().when(imageRepository.count()).thenReturn(10L);
+        lenient().when(imageRepository.countImagesWithAiTags()).thenReturn(8L);
+        lenient().when(imageRepository.countIndexedForModel(anyString())).thenReturn(9L);
+        lenient().when(analysisJobRepository.countGroupedByModelAndStatus(anyList())).thenReturn(List.of());
 
-        modelService = new ModelService(client, settingService, authService);
+        modelService = new ModelService(client, settingService, authService, imageRepository, analysisJobRepository);
     }
 
     private RemoteModelInfo remoteModel(String id, String type, String state, boolean loaded, String loadState, String err) {
         boolean isEmb = "EMBEDDING".equals(type);
         return new RemoteModelInfo(
                 id, id, type, isEmb ? 768 : null, isEmb ? null : 0.55, !isEmb, "desc",
-                List.of("zh"), "1GB", "https://hf.co/" + id,
-                state, loaded, loadState, err, "READY".equals(state) ? 100.0 : 50.0, 50L, 100L, null, err
+                List.of("zh"), "1.5 GB", "https://hf.co/" + id,
+                state, loaded, loadState, err, "READY".equals(state) ? 100.0 : 50.0, 50L, 100L, null, err,
+                1_500_000_000L, loaded ? 1_200_000_000L : 0L, 0, 0
         );
     }
 
@@ -102,41 +120,33 @@ class ModelServiceTest {
     }
 
     @Test
-    void bootstrapMarksFailedWhenDownloadFailsAndRecoversOnRetryWithToken() throws Exception {
-        settings.put(SettingService.HF_TOKEN, "");
+    void overviewAggregatesRuntimeResourcesAndQueueStats() {
+        settings.put(SettingService.ACTIVE_EMBEDDING_ID, ModelService.DEFAULT_EMBEDDING_ID);
+        settings.put(SettingService.ACTIVE_TAGGER_ID, ModelService.DEFAULT_TAGGER_ID);
 
-        when(client.listModels()).thenReturn(List.of(
-                remoteModel(ModelService.DEFAULT_EMBEDDING_ID, "EMBEDDING", "READY", false, "UNLOADED", null),
-                remoteModel(ModelService.DEFAULT_TAGGER_ID, "TAGGER", "NOT_INSTALLED", false, "UNLOADED", null)
-        ));
-        when(client.downloadModel(eq(ModelService.DEFAULT_TAGGER_ID), eq(""), eq(false)))
-                .thenThrow(new IllegalStateException("请配置 HF Token"));
-
-        modelService.triggerBootstrap();
-
-        long deadline = System.currentTimeMillis() + 5000;
-        while (!"FAILED".equals(modelService.getBootstrapStatus().phase()) && System.currentTimeMillis() < deadline) {
-            Thread.sleep(30);
-        }
-
-        BootstrapStatusDto failed = modelService.getBootstrapStatus();
-        assertThat(failed.ready()).isFalse();
-        assertThat(failed.phase()).isEqualTo("FAILED");
-        assertThat(failed.hasHfToken()).isFalse();
-
-        // Retry with valid token succeeds
         when(client.listModels()).thenReturn(List.of(
                 remoteModel(ModelService.DEFAULT_EMBEDDING_ID, "EMBEDDING", "READY", true, "LOADED", null),
                 remoteModel(ModelService.DEFAULT_TAGGER_ID, "TAGGER", "READY", true, "LOADED", null)
         ));
-        modelService.retryBootstrap("hf_valid_token");
+        when(client.getRuntimeInfo()).thenReturn(
+                new RemoteRuntimeInfo("cuda", "RTX 5060 Laptop", 3_800_000_000L, 8_589_934_592L, 900_000_000L)
+        );
+        when(analysisJobRepository.countGroupedByModelAndStatus(anyList())).thenReturn(List.of(
+                new Object[]{ModelService.DEFAULT_TAGGER_ID, AnalysisJobStatus.RUNNING, 1L},
+                new Object[]{ModelService.DEFAULT_TAGGER_ID, AnalysisJobStatus.PENDING, 4L}
+        ));
 
-        deadline = System.currentTimeMillis() + 5000;
-        while (!modelService.isSystemReady() && System.currentTimeMillis() < deadline) {
-            Thread.sleep(30);
-        }
-        assertThat(modelService.isSystemReady()).isTrue();
-        assertThat(settings.get(SettingService.HF_TOKEN)).isEqualTo("hf_valid_token");
+        ModelOverviewDto overview = modelService.getOverview();
+        assertThat(overview.runtime().reachable()).isTrue();
+        assertThat(overview.runtime().gpuName()).isEqualTo("RTX 5060 Laptop");
+        assertThat(overview.runtime().totalDiskBytes()).isEqualTo(3_000_000_000L);
+        assertThat(overview.models()).hasSize(2);
+
+        var taggerCard = overview.models().get(1);
+        assertThat(taggerCard.computing()).isTrue();
+        assertThat(taggerCard.runningJobs()).isEqualTo(1L);
+        assertThat(taggerCard.pendingJobs()).isEqualTo(4L);
+        assertThat(taggerCard.indexedImageCount()).isEqualTo(8L);
     }
 
     @Test

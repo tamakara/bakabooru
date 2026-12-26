@@ -4,7 +4,7 @@ import asyncio
 from fastapi import APIRouter, HTTPException, Query
 
 from app.registry.manager import registry
-from app.schemas.models import DownloadModelRequest, ModelInfoResponse
+from app.schemas.models import DownloadModelRequest, ModelInfoResponse, RuntimeInfoResponse
 
 router = APIRouter(prefix="/v1/models", tags=["models"])
 
@@ -12,6 +12,11 @@ router = APIRouter(prefix="/v1/models", tags=["models"])
 @router.get("", response_model=list[ModelInfoResponse])
 async def list_models() -> list[dict]:
     return registry.list_models()
+
+
+@router.get("/runtime", response_model=RuntimeInfoResponse)
+async def runtime_info() -> dict:
+    return registry.get_runtime_info()
 
 
 @router.post("/{model_id}/download", response_model=ModelInfoResponse)

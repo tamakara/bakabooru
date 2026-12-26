@@ -10,6 +10,14 @@ class DownloadModelRequest(BaseModel):
     model_config = {"populate_by_name": True}
 
 
+class RuntimeInfoResponse(BaseModel):
+    device: str
+    gpuName: str | None = None
+    vramUsedBytes: int = 0
+    vramTotalBytes: int = 0
+    processRssBytes: int = 0
+
+
 class ModelInfoResponse(BaseModel):
     id: str
     name: str
@@ -30,3 +38,7 @@ class ModelInfoResponse(BaseModel):
     totalBytes: int
     currentFile: str | None = None
     errorMessage: str | None = None
+    diskBytes: int = 0
+    runtimeMemoryBytes: int = 0
+    activeRequests: int = 0
+    queuedRequests: int = 0

@@ -13,7 +13,6 @@ import {
   NLayoutFooter,
   NLayoutHeader,
   NLayoutSider,
-  NSelect,
   NSpin,
   NTag,
   NTooltip,
@@ -76,16 +75,11 @@ const activeQuery = shallowRef<ActiveQuery>({
   randomSeed: uuidv4(),
 })
 
+const PAGE_SIZE = 100
 const page = ref(1)
-const pageSize = ref(24)
-const pageSizeOptions = [
-  { label: '24 / 页', value: 24 },
-  { label: '48 / 页', value: 48 },
-  { label: '96 / 页', value: 96 },
-]
 
 const { data, isLoading, isError, error, refetch } = useQuery({
-  queryKey: ['gallery', activeQuery, page, pageSize],
+  queryKey: ['gallery', activeQuery, page],
   retry: false,
   refetchOnWindowFocus: false,
   queryFn: async () => {
@@ -99,13 +93,13 @@ const { data, isLoading, isError, error, refetch } = useQuery({
         sort: `${q.form.sortBy},${q.form.sortDirection}`,
         randomSeed: q.randomSeed,
         page: page.value - 1,
-        size: pageSize.value,
+        size: PAGE_SIZE,
       })
     }
     if (q.kind === 'IMAGE') {
-      return searchApi.searchByImage(q.file, q.threshold, page.value - 1, pageSize.value)
+      return searchApi.searchByImage(q.file, q.threshold, page.value - 1, PAGE_SIZE)
     }
-    return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, pageSize.value)
+    return searchApi.findSimilar(q.sourceImage.id, q.threshold, page.value - 1, PAGE_SIZE)
   },
 })
 
@@ -594,9 +588,9 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
         </div>
       </n-layout-header>
 
-      <!-- 主图库网格 -->
-      <n-layout-content :native-scrollbar="false" content-style="padding: 10px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
-        <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="mb-3">
+      <!-- 主图库方形网格（零圆角、无边框、4px 极细间隙，100 张/页） -->
+      <n-layout-content :native-scrollbar="false" content-style="padding: 4px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
+        <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="m-2">
           {{ data.degradedReason }}
         </n-alert>
 
@@ -610,13 +604,13 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
 
         <div
           v-else
-          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-1.5 sm:gap-2"
+          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-1"
         >
           <div
             v-for="image in images"
             :key="image.id"
-            class="relative group min-w-0 cursor-pointer rounded-[2px] overflow-hidden bg-gray-200 dark:bg-neutral-800 aspect-square transition-shadow"
-            :class="selectedIds.has(image.id) ? 'ring-2 ring-emerald-500' : 'hover:shadow-md'"
+            class="relative group block w-full min-w-0 aspect-square cursor-pointer rounded-none overflow-hidden bg-gray-200 dark:bg-neutral-900 [content-visibility:auto] [contain-intrinsic-size:240px]"
+            :class="selectedIds.has(image.id) ? 'ring-2 ring-inset ring-emerald-500 z-10' : ''"
             @click="handleImageClick($event, image)"
             @pointerdown="handlePointerDown(image)"
             @pointerup="handlePointerUp"
@@ -626,8 +620,8 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
             <img
               :src="image.thumbnailUrl"
               :alt="image.title || 'image'"
-              class="w-full h-full object-cover transition-transform duration-200 select-none"
-              :class="selectedIds.has(image.id) ? 'scale-[0.94] rounded-[2px]' : 'group-hover:scale-[1.03]'"
+              class="block w-full h-full object-cover transition-transform duration-200 select-none"
+              :class="selectedIds.has(image.id) ? 'scale-[0.94]' : 'group-hover:scale-[1.03]'"
               loading="lazy"
               decoding="async"
               draggable="false"
@@ -643,7 +637,7 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
             >
               <n-icon
                 size="22"
-                :class="selectedIds.has(image.id) ? 'text-emerald-500 bg-white rounded' : 'text-white/85 drop-shadow'"
+                :class="selectedIds.has(image.id) ? 'text-emerald-500 bg-white rounded-sm' : 'text-white/85 drop-shadow'"
               >
                 <Checkbox v-if="selectedIds.has(image.id)" />
                 <SquareOutline v-else />
@@ -654,19 +648,19 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
             <div class="absolute top-2 left-2 z-10 flex gap-1">
               <span
                 v-if="formatScore(image)"
-                class="px-1.5 py-0.5 rounded bg-black/65 text-white text-[11px] font-medium backdrop-blur-sm"
+                class="px-1.5 py-0.5 bg-black/65 text-white text-[11px] font-medium backdrop-blur-sm"
               >
                 {{ formatScore(image) }}
               </span>
               <span
                 v-if="image.status === 'ANALYZING'"
-                class="px-1.5 py-0.5 rounded bg-sky-500/90 text-white text-[11px] font-medium"
+                class="px-1.5 py-0.5 bg-sky-500/90 text-white text-[11px] font-medium"
               >
                 分析中
               </span>
               <span
                 v-else-if="image.status === 'ERROR'"
-                class="px-1.5 py-0.5 rounded bg-amber-500/90 text-black text-[11px] font-medium"
+                class="px-1.5 py-0.5 bg-amber-500/90 text-black text-[11px] font-medium"
               >
                 异常
               </span>
@@ -679,21 +673,14 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
         </div>
       </n-layout-content>
 
-      <!-- 底部分页栏 -->
+      <!-- 底部分页栏（固定 100 张/页，不显示耗时） -->
       <n-layout-footer bordered class="px-3 py-2">
-        <div class="flex flex-wrap justify-center items-center gap-2 sm:gap-3">
+        <div class="flex justify-center items-center gap-3">
           <n-button size="small" secondary :disabled="!hasPrevPage || isLoading" @click="page -= 1">上一页</n-button>
           <span class="text-xs text-gray-500 tabular-nums whitespace-nowrap">
-            第 {{ page }} 页<span class="hidden sm:inline"> · 本页 {{ images.length }} 张 · {{ data?.elapsedMs ?? 0 }} ms</span>
+            第 {{ page }} 页 · {{ images.length }} 张
           </span>
           <n-button size="small" secondary :disabled="!hasNextPage || isLoading" @click="page += 1">下一页</n-button>
-          <n-select
-            v-model:value="pageSize"
-            :options="pageSizeOptions"
-            size="small"
-            class="w-24"
-            @update:value="page = 1"
-          />
         </div>
       </n-layout-footer>
     </n-layout>

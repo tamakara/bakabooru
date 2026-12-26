@@ -47,6 +47,13 @@ public class InferenceClient {
         return list == null ? List.of() : list;
     }
 
+    public RemoteRuntimeInfo getRuntimeInfo() {
+        return searchClient.get()
+                .uri("/v1/models/runtime")
+                .retrieve()
+                .body(RemoteRuntimeInfo.class);
+    }
+
     public RemoteModelInfo downloadModel(String modelId, String hfToken, boolean autoLoad) {
         Map<String, Object> body = new HashMap<>();
         body.put("autoLoad", autoLoad);
@@ -139,6 +146,15 @@ public class InferenceClient {
         return body;
     }
 
+    public record RemoteRuntimeInfo(
+            String device,
+            String gpuName,
+            long vramUsedBytes,
+            long vramTotalBytes,
+            long processRssBytes
+    ) {
+    }
+
     public record RemoteModelInfo(
             String id,
             String name,
@@ -158,7 +174,11 @@ public class InferenceClient {
             long downloadedBytes,
             long totalBytes,
             String currentFile,
-            String errorMessage
+            String errorMessage,
+            long diskBytes,
+            long runtimeMemoryBytes,
+            int activeRequests,
+            int queuedRequests
     ) {
     }
 
