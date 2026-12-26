@@ -95,9 +95,14 @@ export const useUploadStore = defineStore('upload', () => {
     }
   }
 
-  function runTask(item: UploadTaskItem) {
+  function findReactiveTask(id: string): UploadTaskItem | undefined {
+    return tasks.value.find((t) => t.id === id)
+  }
+
+  function runTask(taskId: string) {
     queue.add(async () => {
-      if (!tasks.value.some((t) => t.id === item.id)) return
+      const item = findReactiveTask(taskId)
+      if (!item) return
       item.status = 'UPLOADING'
       item.loadedBytes = 0
       item.percent = 0
@@ -105,29 +110,36 @@ export const useUploadStore = defineStore('upload', () => {
       item.errorReason = null
       try {
         const res = await imagesApi.upload(item.file, (loaded, total) => {
-          const safeTotal = Math.max(1, total || item.size)
-          item.loadedBytes = Math.min(loaded, safeTotal)
-          const pct = Math.min(100, Math.round((item.loadedBytes / safeTotal) * 100))
-          item.percent = pct
-          item.stage = pct >= 100 ? '传输完成，等待后端校验与入库...' : `正在上传 ${pct}%`
+          const current = findReactiveTask(taskId)
+          if (!current) return
+          const safeTotal = Math.max(1, total || current.size)
+          current.loadedBytes = Math.min(loaded, safeTotal)
+          const pct = Math.min(100, Math.round((current.loadedBytes / safeTotal) * 100))
+          current.percent = pct
+          current.stage = pct >= 100 ? '传输完成，等待后端校验与入库...' : `正在上传 ${pct}%`
           sampleSpeed()
         })
-        item.loadedBytes = item.size
-        item.percent = 100
+        const current = findReactiveTask(taskId)
+        if (!current) return
+        current.loadedBytes = current.size
+        current.percent = 100
         if (res.status === 'DUPLICATE') {
-          item.status = 'DUPLICATE'
-          item.stage = '已存在相同图片，自动跳过'
+          current.status = 'DUPLICATE'
+          current.stage = '已存在相同图片，自动跳过'
         } else {
-          item.status = 'SUCCESS'
-          item.stage = '已入库，后台分析排队中'
+          current.status = 'SUCCESS'
+          current.stage = '已入库，后台分析排队中'
           lastCompletedAt.value = Date.now()
         }
-        item.finishedAt = Date.now()
+        current.finishedAt = Date.now()
       } catch (err) {
-        item.status = 'FAILED'
-        item.stage = '上传失败'
-        item.errorReason = extractErrorMessage(err, '上传失败')
-        item.finishedAt = Date.now()
+        const current = findReactiveTask(taskId)
+        if (current) {
+          current.status = 'FAILED'
+          current.stage = '上传失败'
+          current.errorReason = extractErrorMessage(err, '上传失败')
+          current.finishedAt = Date.now()
+        }
       } finally {
         if (!isUploading.value) {
           currentSpeedBps.value = 0
@@ -159,13 +171,13 @@ export const useUploadStore = defineStore('upload', () => {
 
     tasks.value = [...created, ...tasks.value]
     for (const item of created) {
-      runTask(item)
+      runTask(item.id)
     }
     return created.length
   }
 
   function retryTask(id: string) {
-    const item = tasks.value.find((t) => t.id === id)
+    const item = findReactiveTask(id)
     if (!item || item.status !== 'FAILED') return
     item.status = 'QUEUED'
     item.loadedBytes = 0
@@ -173,7 +185,7 @@ export const useUploadStore = defineStore('upload', () => {
     item.stage = '重新排队等待上传'
     item.errorReason = null
     item.finishedAt = null
-    runTask(item)
+    runTask(item.id)
   }
 
   function retryAllFailed() {
@@ -185,7 +197,7 @@ export const useUploadStore = defineStore('upload', () => {
       item.stage = '重新排队等待上传'
       item.errorReason = null
       item.finishedAt = null
-      runTask(item)
+      runTask(item.id)
     }
     return failed.length
   }

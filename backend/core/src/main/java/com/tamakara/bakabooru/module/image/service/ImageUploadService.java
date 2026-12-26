@@ -6,8 +6,9 @@ import com.tamakara.bakabooru.module.image.entity.Image;
 import com.tamakara.bakabooru.module.image.repository.ImageRepository;
 import com.tamakara.bakabooru.module.storage.service.MediaService;
 import lombok.RequiredArgsConstructor;
+import org.springframework.dao.DataIntegrityViolationException;
 import org.springframework.stereotype.Service;
-import org.springframework.transaction.annotation.Transactional;
+import org.springframework.transaction.support.TransactionTemplate;
 import org.springframework.util.StringUtils;
 import org.springframework.web.multipart.MultipartFile;
 
@@ -24,8 +25,8 @@ public class ImageUploadService {
     private final ImageMapper imageMapper;
     private final MediaService mediaService;
     private final AnalysisJobService analysisJobService;
+    private final TransactionTemplate transactionTemplate;
 
-    @Transactional
     public UploadResultDto upload(MultipartFile file) throws IOException {
         if (file == null || file.isEmpty()) {
             throw new IllegalArgumentException("上传文件不能为空");
@@ -39,9 +40,9 @@ public class ImageUploadService {
             file.transferTo(tempFile);
             String hash = mediaService.sha256(tempFile);
 
-            Optional<Image> existing = imageRepository.findByHash(hash);
+            Optional<UploadResultDto> existing = findExistingDuplicate(hash);
             if (existing.isPresent()) {
-                return new UploadResultDto("DUPLICATE", imageMapper.toDto(existing.get()));
+                return existing.get();
             }
 
             ImageInfo info = new ImageInfo(tempFile);
@@ -51,22 +52,34 @@ public class ImageUploadService {
 
             mediaService.storeOriginalAndThumbnail(tempFile, hash, file.getContentType());
 
-            Image image = new Image();
-            image.setTitle(stripExtension(originalFilename));
-            image.setFileName(originalFilename);
-            image.setExtension(info.getExtension());
-            image.setSize(info.getSize());
-            image.setWidth(info.getWidth());
-            image.setHeight(info.getHeight());
-            image.setHash(hash);
-            image.setStatus("NORMAL");
-            Image saved = imageRepository.save(image);
+            try {
+                return transactionTemplate.execute(status -> {
+                    Image image = new Image();
+                    image.setTitle(stripExtension(originalFilename));
+                    image.setFileName(originalFilename);
+                    image.setExtension(info.getExtension());
+                    image.setSize(info.getSize());
+                    image.setWidth(info.getWidth());
+                    image.setHeight(info.getHeight());
+                    image.setHash(hash);
+                    image.setStatus("NORMAL");
+                    Image saved = imageRepository.saveAndFlush(image);
 
-            analysisJobService.enqueueActiveModels(saved);
-            return new UploadResultDto("CREATED", imageMapper.toDto(saved));
+                    analysisJobService.enqueueActiveModels(saved);
+                    return new UploadResultDto("CREATED", imageMapper.toDto(saved));
+                });
+            } catch (DataIntegrityViolationException ex) {
+                // Concurrent upload of an identical file hit images_hash_key: treat cleanly as DUPLICATE.
+                return findExistingDuplicate(hash).orElseThrow(() -> ex);
+            }
         } finally {
             Files.deleteIfExists(tempFile);
         }
+    }
+
+    private Optional<UploadResultDto> findExistingDuplicate(String hash) {
+        return transactionTemplate.execute(status -> imageRepository.findByHash(hash)
+                .map(img -> new UploadResultDto("DUPLICATE", imageMapper.toDto(img))));
     }
 
     private String stripExtension(String filename) {
