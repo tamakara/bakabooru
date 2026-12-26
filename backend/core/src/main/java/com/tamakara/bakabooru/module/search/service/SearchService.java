@@ -48,6 +48,7 @@ public class SearchService {
         int fetchLimit = size + 1;
 
         HybridSearchRepository.HardFilterCriteria filter = buildFilter(
+                request.getFilename(),
                 request.getTags(),
                 request.getStatus(),
                 request.getMinSize(),
@@ -68,7 +69,7 @@ public class SearchService {
 
         String requestedMode = StringUtils.hasText(request.getMode())
                 ? request.getMode().trim().toUpperCase()
-                : "HYBRID";
+                : "SEMANTIC";
 
         if ("KEYWORD".equals(requestedMode)) {
             List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
@@ -79,6 +80,9 @@ public class SearchService {
 
         String activeModel = settingService.getActiveEmbeddingId();
         if (!StringUtils.hasText(activeModel)) {
+            if ("SEMANTIC".equals(requestedMode)) {
+                return buildResult(List.of(), page, size, "SEMANTIC", true, "尚未启用语义检索模型，请先在模型页启用", start);
+            }
             List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
                     query, filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
             );
@@ -89,7 +93,10 @@ public class SearchService {
         try {
             vector = getOrComputeTextEmbedding(query, activeModel);
         } catch (Exception ex) {
-            log.warn("Semantic embedding failed for query '{}', degrading to keyword search: {}", query, ex.getMessage());
+            log.warn("Semantic embedding failed for query '{}': {}", query, ex.getMessage());
+            if ("SEMANTIC".equals(requestedMode)) {
+                return buildResult(List.of(), page, size, "SEMANTIC", true, "语义推理服务暂不可用，请稍后重试", start);
+            }
             List<ImageThumbnailDto> rows = searchRepository.searchKeyword(
                     query, filter, sort[0], sort[1], request.getRandomSeed(), fetchLimit, offset
             );
@@ -112,6 +119,7 @@ public class SearchService {
     public SearchResultDto<ImageThumbnailDto> searchByImage(
             MultipartFile file,
             Double threshold,
+            String filename,
             String tags,
             String status,
             Long minSize,
@@ -141,7 +149,7 @@ public class SearchService {
         Integer dim = modelService.dimensionOf(activeModel);
 
         HybridSearchRepository.HardFilterCriteria filter = buildFilter(
-                tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations
+                filename, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations
         );
         String[] sort = parseSort(StringUtils.hasText(sortParam) ? sortParam : "similarity,DESC");
 
@@ -223,6 +231,7 @@ public class SearchService {
     }
 
     private HybridSearchRepository.HardFilterCriteria buildFilter(
+            String filename,
             String tags,
             String status,
             Long minSize,
@@ -235,8 +244,9 @@ public class SearchService {
         Set<String> negativeTags = new HashSet<>();
         parseTags(tags, positiveTags, negativeTags);
         Set<String> oriSet = orientations == null ? Set.of() : new LinkedHashSet<>(orientations);
+        String safeFilename = StringUtils.hasText(filename) ? filename.trim() : null;
         return new HybridSearchRepository.HardFilterCriteria(
-                positiveTags, negativeTags, status, minSize, maxSize, minLongEdge, maxLongEdge, oriSet
+                safeFilename, positiveTags, negativeTags, status, minSize, maxSize, minLongEdge, maxLongEdge, oriSet
         );
     }
 

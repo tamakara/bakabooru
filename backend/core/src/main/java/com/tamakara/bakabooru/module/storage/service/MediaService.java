@@ -80,9 +80,7 @@ public class MediaService {
     }
 
     public byte[] readOriginalBytes(String hash) throws IOException {
-        try (ObjectStorage.StoredObject obj = openOriginal(hash)) {
-            return obj.stream().readAllBytes();
-        }
+        return objectStorage.readBytes(originalKey(hash));
     }
 
     /**

@@ -189,10 +189,6 @@ const overallJobPercent = computed(() => {
   if (d && totalJobCount.value > 0) {
     return Math.min(100, Number((((d.succeededCount + d.failedCount) / totalJobCount.value) * 100).toFixed(1)))
   }
-  const m = selectedModel.value
-  if (m && m.totalImageCount > 0) {
-    return Math.min(100, Number(((m.indexedImageCount / m.totalImageCount) * 100).toFixed(1)))
-  }
   return 0
 })
 

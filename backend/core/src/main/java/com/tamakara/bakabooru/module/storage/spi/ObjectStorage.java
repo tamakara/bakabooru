@@ -15,6 +15,12 @@ public interface ObjectStorage {
 
     StoredObject open(String key) throws IOException;
 
+    default byte[] readBytes(String key) throws IOException {
+        try (StoredObject obj = open(key)) {
+            return obj.stream().readAllBytes();
+        }
+    }
+
     boolean exists(String key);
 
     void delete(String key);

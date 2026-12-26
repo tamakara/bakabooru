@@ -35,6 +35,7 @@ export const RESOLUTION_OPTIONS: Array<{
 
 export interface GalleryFilterSnapshot {
   query: string
+  filename: string
   tags: string[]
   status: GalleryStatusFilter
   sizePreset: FileSizePresetKey
@@ -64,6 +65,7 @@ export function buildHardFilterParams(form: GalleryFilterSnapshot): HardFilterPa
   const sizeOpt = FILE_SIZE_OPTIONS.find((o) => o.value === form.sizePreset)
   const resOpt = RESOLUTION_OPTIONS.find((o) => o.value === form.resolutionPreset)
   return {
+    filename: form.filename.trim() || undefined,
     tags: form.tags.length ? form.tags.join(' ') : undefined,
     status: form.status ?? undefined,
     minSize: sizeOpt?.minSize,
@@ -91,6 +93,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   // Search panel state (preserved across route navigation)
   const searchTab = ref<'TEXT' | 'IMAGE'>('TEXT')
   const query = ref('')
+  const filename = ref('')
   const tags = ref<string[]>([])
   const status = ref<GalleryStatusFilter>(null)
   const sizePreset = ref<FileSizePresetKey>(null)
@@ -112,12 +115,17 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   let suppressAutoSearch = false
   let queryDebounceTimer: ReturnType<typeof setTimeout> | null = null
+  let filenameDebounceTimer: ReturnType<typeof setTimeout> | null = null
   let thresholdDebounceTimer: ReturnType<typeof setTimeout> | null = null
 
   function cancelPendingDebounces() {
     if (queryDebounceTimer) {
       clearTimeout(queryDebounceTimer)
       queryDebounceTimer = null
+    }
+    if (filenameDebounceTimer) {
+      clearTimeout(filenameDebounceTimer)
+      filenameDebounceTimer = null
     }
     if (thresholdDebounceTimer) {
       clearTimeout(thresholdDebounceTimer)
@@ -128,6 +136,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   function createSnapshot(): GalleryFilterSnapshot {
     return {
       query: query.value,
+      filename: filename.value,
       tags: [...tags.value],
       status: status.value,
       sizePreset: sizePreset.value,
@@ -148,6 +157,7 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   const activeAttributeFilterCount = computed(() => {
     let count = 0
+    if (filename.value.trim()) count++
     if (status.value) count++
     if (sizePreset.value) count++
     if (resolutionPreset.value) count++
@@ -210,7 +220,17 @@ export const useGalleryStore = defineStore('gallery', () => {
     }, 450)
   })
 
-  // 2. Image similarity slider: 250ms debounce
+  // 2. Filename attribute filter: 350ms debounce
+  watch(filename, () => {
+    if (suppressAutoSearch) return
+    if (filenameDebounceTimer) clearTimeout(filenameDebounceTimer)
+    filenameDebounceTimer = setTimeout(() => {
+      filenameDebounceTimer = null
+      submitCurrentMode()
+    }, 350)
+  })
+
+  // 3. Image similarity slider: 250ms debounce
   watch(imageThreshold, () => {
     if (suppressAutoSearch) return
     if (searchTab.value !== 'IMAGE' || !imageFile.value) return
@@ -305,6 +325,7 @@ export const useGalleryStore = defineStore('gallery', () => {
 
   function clearAttributeFilters() {
     suppressAutoSearch = true
+    filename.value = ''
     status.value = null
     sizePreset.value = null
     resolutionPreset.value = null
@@ -341,6 +362,7 @@ export const useGalleryStore = defineStore('gallery', () => {
     suppressAutoSearch = true
     cancelPendingDebounces()
     query.value = ''
+    filename.value = ''
     tags.value = []
     status.value = null
     sizePreset.value = null
@@ -358,6 +380,7 @@ export const useGalleryStore = defineStore('gallery', () => {
   return {
     searchTab,
     query,
+    filename,
     tags,
     status,
     sizePreset,

@@ -67,8 +67,7 @@ app:
     initial-delay-ms: ${ANALYSIS_INITIAL_DELAY_MS:2000}
     heartbeat-interval-ms: ${ANALYSIS_HEARTBEAT_INTERVAL_MS:30000}
     lock-duration: ${ANALYSIS_LOCK_DURATION:PT5M}
-    worker-threads: ${ANALYSIS_WORKER_THREADS:4}
-    batch-size: ${ANALYSIS_BATCH_SIZE:16}
+    batch-size: ${ANALYSIS_BATCH_SIZE:8}
     max-attempts: ${ANALYSIS_MAX_ATTEMPTS:5}
     retry-base-delay-seconds: ${ANALYSIS_RETRY_BASE_DELAY_SECONDS:15}
     retry-max-delay-seconds: ${ANALYSIS_RETRY_MAX_DELAY_SECONDS:900}

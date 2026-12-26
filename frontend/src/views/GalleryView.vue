@@ -85,7 +85,7 @@ const { data, isLoading, isError, error, refetch } = useQuery({
     if (q.kind === 'TEXT') {
       return searchApi.search({
         query: q.form.query.trim() || undefined,
-        mode: 'HYBRID',
+        mode: 'SEMANTIC',
         ...buildHardFilterParams(q.form),
         sort: `${q.form.sortBy},${q.form.sortDirection}`,
         randomSeed: q.randomSeed,
@@ -150,6 +150,7 @@ const hasActiveTextFilter = computed(() => {
   const f = activeQuery.value.form
   return Boolean(
     f.query.trim() ||
+      f.filename.trim() ||
       f.tags.length > 0 ||
       f.status ||
       f.sizePreset ||
@@ -464,6 +465,9 @@ function handleNextDetail() {
             <div v-else-if="hasActiveTextFilter && activeQuery.kind === 'TEXT'" class="flex items-center gap-1.5 min-w-0 overflow-hidden">
               <n-tag v-if="activeQuery.form.query.trim()" size="small" :bordered="false" type="info" class="min-w-0 max-w-[140px] sm:max-w-[180px]">
                 <span class="truncate block">{{ activeQuery.form.query.trim() }}</span>
+              </n-tag>
+              <n-tag v-if="activeQuery.form.filename.trim()" size="small" :bordered="false" class="hidden sm:inline-flex min-w-0 max-w-[140px]">
+                <span class="truncate block">文件名：{{ activeQuery.form.filename.trim() }}</span>
               </n-tag>
               <n-tag v-if="activeQuery.form.tags.length" size="small" :bordered="false" type="success" class="hidden sm:inline-flex shrink-0">
                 标签 {{ activeQuery.form.tags.length }} 项

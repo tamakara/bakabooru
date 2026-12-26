@@ -110,7 +110,7 @@ function handleReset() {
               size="small"
               class="radio-group-full"
             >
-              <n-radio-button value="TEXT">文本检索</n-radio-button>
+              <n-radio-button value="TEXT">语义检索</n-radio-button>
               <n-radio-button value="IMAGE">以图搜图</n-radio-button>
             </n-radio-group>
 
@@ -119,7 +119,7 @@ function handleReset() {
                 v-model:value="galleryStore.query"
                 type="textarea"
                 :autosize="{ minRows: 2, maxRows: 5 }"
-                placeholder="描述画面或文件名..."
+                placeholder="输入画面内容描述..."
                 clearable
                 @keydown.enter.exact.prevent="handleImmediateSearch"
                 @keydown.ctrl.enter.prevent="handleImmediateSearch"
@@ -211,6 +211,17 @@ function handleReset() {
           </template>
 
           <div class="space-y-3 pb-1">
+            <div class="space-y-1">
+              <div class="text-xs text-gray-500 dark:text-neutral-400">文件名</div>
+              <n-input
+                v-model:value="galleryStore.filename"
+                size="small"
+                placeholder="匹配文件名或标题..."
+                clearable
+                @keydown.enter.exact.prevent="handleImmediateSearch"
+              />
+            </div>
+
             <div class="space-y-1">
               <div class="text-xs text-gray-500 dark:text-neutral-400">文件大小</div>
               <n-select

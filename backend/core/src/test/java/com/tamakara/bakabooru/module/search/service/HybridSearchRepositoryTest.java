@@ -52,7 +52,7 @@ class HybridSearchRepositoryTest {
     @Test
     void searchHybridRrfFormatsTrigramAndHnswPredicatesCleanly() {
         var filter = new HybridSearchRepository.HardFilterCriteria(
-                Set.of(), Set.of(), "NORMAL", 512000L, 2097152L, 1920, null, Set.of("LANDSCAPE", "SQUARE")
+                "sunset", Set.of(), Set.of(), "NORMAL", 512000L, 2097152L, 1920, null, Set.of("LANDSCAPE", "SQUARE")
         );
         repository.searchHybridRrf(
                 "海边", List.of(0.1f, 0.2f), "siglip2-base-patch16-224", 768,
@@ -63,6 +63,7 @@ class HybridSearchRepositoryTest {
         verify(jdbcTemplate).query(sqlCaptor.capture(), any(MapSqlParameterSource.class), any(RowMapper.class));
         assertThat(sqlCaptor.getValue())
                 .contains("LOWER(t.name) % :queryLower")
+                .contains("LOWER(i.file_name) LIKE :filenameLike")
                 .contains("ev.embedding::vector(768)")
                 .contains("ev.model_id = 'siglip2-base-patch16-224'")
                 .contains("i.size >= :minSize")

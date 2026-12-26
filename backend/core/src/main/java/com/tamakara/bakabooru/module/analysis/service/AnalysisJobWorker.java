@@ -25,12 +25,20 @@ import org.springframework.transaction.support.TransactionTemplate;
 import java.time.Duration;
 import java.time.Instant;
 import java.util.*;
-import java.util.concurrent.*;
+import java.util.concurrent.ArrayBlockingQueue;
+import java.util.concurrent.BlockingQueue;
 
+/**
+ * Simple 2-thread bounded producer-consumer pipeline:
+ *   [Prefetcher] claims one batch & reads bytes sequentially -> ArrayBlockingQueue(2) -> [Consumer] batch GPU inference & DB write.
+ * Naturally pipelines disk I/O with GPU compute while back-pressuring disk reads when GPU is busy.
+ */
 @Slf4j
 @Component
 @RequiredArgsConstructor
 public class AnalysisJobWorker {
+
+    private static final int QUEUE_CAPACITY = 2;
 
     private final AnalysisJobRepository jobRepository;
     private final ImageRepository imageRepository;
@@ -43,69 +51,32 @@ public class AnalysisJobWorker {
     private final TransactionTemplate transactionTemplate;
 
     private final String workerId = UUID.randomUUID().toString();
-    private ExecutorService executor;
-    private Semaphore slots;
-    private volatile boolean shuttingDown = false;
+    private final BlockingQueue<PrefetchedBatch> queue = new ArrayBlockingQueue<>(QUEUE_CAPACITY);
+
+    private volatile boolean running = true;
+    private Thread prefetcherThread;
+    private Thread consumerThread;
 
     @PostConstruct
-    void initPool() {
-        int threads = Math.max(1, properties.getWorkerThreads());
-        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 64));
-        this.executor = Executors.newFixedThreadPool(threads, r -> {
-            Thread t = new Thread(r, "analysis-worker-" + workerId.substring(0, 6));
-            t.setDaemon(true);
-            return t;
-        });
-        this.slots = new Semaphore(threads);
-        log.info("AnalysisJobWorker started with {} worker threads, batchSize={}", threads, batchSize);
+    void startPipeline() {
+        int batchSize = effectiveBatchSize();
+        prefetcherThread = new Thread(this::prefetchLoop, "analysis-prefetcher");
+        prefetcherThread.setDaemon(true);
+        consumerThread = new Thread(this::consumeLoop, "analysis-consumer");
+        consumerThread.setDaemon(true);
+        prefetcherThread.start();
+        consumerThread.start();
+        log.info("AnalysisJobWorker pipeline started (batchSize={}, queueCapacity={})", batchSize, QUEUE_CAPACITY);
     }
 
     @PreDestroy
-    void shutdownPool() {
-        shuttingDown = true;
-        if (executor != null) {
-            executor.shutdownNow();
+    void stopPipeline() {
+        running = false;
+        if (prefetcherThread != null) {
+            prefetcherThread.interrupt();
         }
-    }
-
-    @Scheduled(
-            fixedDelayString = "${app.analysis.poll-interval-ms:1000}",
-            initialDelayString = "${app.analysis.initial-delay-ms:2000}"
-    )
-    public void dispatchAvailableJobs() {
-        if (shuttingDown) {
-            return;
-        }
-        while (!shuttingDown && slots.tryAcquire()) {
-            List<Long> jobIds;
-            try {
-                jobIds = claimNextBatch();
-            } catch (Exception ex) {
-                slots.release();
-                log.warn("Failed to claim analysis job batch: {}", ex.getMessage());
-                return;
-            }
-            if (jobIds == null || jobIds.isEmpty()) {
-                slots.release();
-                return;
-            }
-            final List<Long> claimedIds = jobIds;
-            try {
-                executor.submit(() -> {
-                    try {
-                        executeBatch(claimedIds);
-                    } finally {
-                        slots.release();
-                        if (!shuttingDown) {
-                            // Immediately pipeline next batch without waiting for the 1s poll timer.
-                            dispatchAvailableJobs();
-                        }
-                    }
-                });
-            } catch (RejectedExecutionException ex) {
-                slots.release();
-                return;
-            }
+        if (consumerThread != null) {
+            consumerThread.interrupt();
         }
     }
 
@@ -120,8 +91,63 @@ public class AnalysisJobWorker {
         ));
     }
 
-    private List<Long> claimNextBatch() {
-        int batchSize = Math.max(1, Math.min(properties.getBatchSize(), 64));
+    private void prefetchLoop() {
+        sleepQuietly(properties.getInitialDelayMs());
+        while (running) {
+            try {
+                List<JobInput> claimed = claimNextBatch();
+                if (claimed == null || claimed.isEmpty()) {
+                    sleepQuietly(properties.getPollIntervalMs());
+                    continue;
+                }
+
+                List<ReadyItem> ready = new ArrayList<>(claimed.size());
+                for (JobInput input : claimed) {
+                    if (!running) {
+                        return;
+                    }
+                    try {
+                        byte[] bytes = mediaService.readOriginalBytes(input.hash());
+                        ready.add(new ReadyItem(input, bytes));
+                    } catch (NoSuchElementException ex) {
+                        failPermanently(input.jobId(), "原图对象不存在");
+                    } catch (Exception ex) {
+                        markRetryOrFailure(input.jobId(), ex);
+                    }
+                }
+
+                if (!ready.isEmpty()) {
+                    String capability = ready.get(0).input().capability();
+                    String modelId = ready.get(0).input().modelId();
+                    // Blocks automatically when 2 batches are already prefetched (back-pressure).
+                    queue.put(new PrefetchedBatch(capability, modelId, ready));
+                }
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ex) {
+                log.warn("Analysis prefetcher error: {}", ex.getMessage());
+                sleepQuietly(properties.getPollIntervalMs());
+            }
+        }
+    }
+
+    private void consumeLoop() {
+        while (running) {
+            try {
+                PrefetchedBatch batch = queue.take();
+                processBatch(batch);
+            } catch (InterruptedException ex) {
+                Thread.currentThread().interrupt();
+                return;
+            } catch (Exception ex) {
+                log.warn("Analysis consumer error: {}", ex.getMessage());
+            }
+        }
+    }
+
+    private List<JobInput> claimNextBatch() {
+        int batchSize = effectiveBatchSize();
         return transactionTemplate.execute(status -> {
             Set<String> pausedModels = settingService.getPausedModels();
             Instant now = Instant.now();
@@ -131,7 +157,8 @@ public class AnalysisJobWorker {
             if (jobs.isEmpty()) {
                 return List.of();
             }
-            List<Long> ids = new ArrayList<>(jobs.size());
+
+            List<JobInput> inputs = new ArrayList<>(jobs.size());
             List<Image> dirtyImages = new ArrayList<>(jobs.size());
             for (AnalysisJob job : jobs) {
                 job.setStatus(AnalysisJobStatus.RUNNING);
@@ -139,7 +166,6 @@ public class AnalysisJobWorker {
                 job.setLockedBy(workerId);
                 job.setLockedUntil(now.plus(properties.getLockDuration()));
                 job.setUpdatedAt(now);
-                ids.add(job.getId());
 
                 Image image = job.getImage();
                 image.setStatus("ANALYZING");
@@ -150,65 +176,30 @@ public class AnalysisJobWorker {
                             .forEach(e -> e.setStatus("PROCESSING"));
                 }
                 dirtyImages.add(image);
+                inputs.add(new JobInput(
+                        job.getId(),
+                        image.getHash(),
+                        image.getFileName(),
+                        job.getCapability(),
+                        job.getModelId()
+                ));
             }
             jobRepository.saveAllAndFlush(jobs);
             imageRepository.saveAll(dirtyImages);
-            return ids;
+            return inputs;
         });
     }
 
-    private void executeBatch(List<Long> jobIds) {
-        List<JobInput> inputs = transactionTemplate.execute(status -> {
-            List<AnalysisJob> found = jobRepository.findAllById(jobIds);
-            Map<Long, AnalysisJob> byId = new HashMap<>(found.size());
-            for (AnalysisJob j : found) {
-                byId.put(j.getId(), j);
-            }
-            List<JobInput> ordered = new ArrayList<>(jobIds.size());
-            for (Long id : jobIds) {
-                AnalysisJob job = byId.get(id);
-                if (owns(job)) {
-                    ordered.add(new JobInput(
-                            job.getId(),
-                            job.getImage().getHash(),
-                            job.getImage().getFileName(),
-                            job.getCapability(),
-                            job.getModelId()
-                    ));
-                }
-            }
-            return ordered;
-        });
-        if (inputs == null || inputs.isEmpty()) {
-            return;
-        }
-
-        // Concurrently read image bytes from S3/MinIO using virtual threads.
-        List<LoadedImage> loaded = loadImagesConcurrently(inputs);
-        List<LoadedImage> ready = new ArrayList<>(loaded.size());
-        for (LoadedImage item : loaded) {
-            if (item.missing()) {
-                failPermanently(item.input().jobId(), "原图对象不存在");
-            } else if (item.readError() != null) {
-                markRetryOrFailure(item.input().jobId(), item.readError());
-            } else {
-                ready.add(item);
-            }
-        }
-        if (ready.isEmpty()) {
-            return;
-        }
-
-        String capability = ready.get(0).input().capability();
-        String modelId = ready.get(0).input().modelId();
+    private void processBatch(PrefetchedBatch batch) {
+        List<ReadyItem> ready = batch.items();
         List<InferenceClient.ImagePayload> payloads = ready.stream()
                 .map(it -> new InferenceClient.ImagePayload(it.bytes(), it.input().fileName()))
                 .toList();
 
         try {
-            if ("TAGS".equals(capability)) {
-                double threshold = modelService.defaultThresholdOf(modelId);
-                var resp = inferenceClient.analyzeTagsBatch(payloads, modelId, threshold);
+            if ("TAGS".equals(batch.capability())) {
+                double threshold = modelService.defaultThresholdOf(batch.modelId());
+                var resp = inferenceClient.analyzeTagsBatch(payloads, batch.modelId(), threshold);
                 if (resp == null || resp.items() == null || resp.items().size() != ready.size()) {
                     throw new IllegalStateException("推理服务未返回有效的批量标签结果");
                 }
@@ -226,7 +217,7 @@ public class AnalysisJobWorker {
                     }
                 });
             } else {
-                var resp = inferenceClient.analyzeVectorsBatch(payloads, modelId);
+                var resp = inferenceClient.analyzeVectorsBatch(payloads, batch.modelId());
                 if (resp == null || resp.items() == null || resp.items().size() != ready.size()) {
                     throw new IllegalStateException("推理服务未返回有效的批量向量结果");
                 }
@@ -247,45 +238,12 @@ public class AnalysisJobWorker {
             }
         } catch (Exception ex) {
             String message = ex.getMessage() != null ? ex.getMessage() : ex.getClass().getSimpleName();
-            log.warn("Analysis batch ({}, size={}) failed: {}", modelId, ready.size(), message);
+            log.warn("Analysis batch ({}, size={}) failed: {}", batch.modelId(), ready.size(), message);
             transactionTemplate.executeWithoutResult(tx -> {
-                for (LoadedImage item : ready) {
+                for (ReadyItem item : ready) {
                     markRetryOrFailureInTx(item.input().jobId(), message);
                 }
             });
-        }
-    }
-
-    private List<LoadedImage> loadImagesConcurrently(List<JobInput> inputs) {
-        if (inputs.size() == 1) {
-            return List.of(readSingleImage(inputs.get(0)));
-        }
-        try (ExecutorService ioPool = Executors.newVirtualThreadPerTaskExecutor()) {
-            List<Future<LoadedImage>> futures = new ArrayList<>(inputs.size());
-            for (JobInput input : inputs) {
-                futures.add(ioPool.submit(() -> readSingleImage(input)));
-            }
-            List<LoadedImage> results = new ArrayList<>(inputs.size());
-            for (int i = 0; i < futures.size(); i++) {
-                try {
-                    results.add(futures.get(i).get());
-                } catch (Exception ex) {
-                    results.add(new LoadedImage(inputs.get(i), null, false, ex));
-                }
-            }
-            return results;
-        }
-    }
-
-    private LoadedImage readSingleImage(JobInput input) {
-        try {
-            if (!mediaService.originalExists(input.hash())) {
-                return new LoadedImage(input, null, true, null);
-            }
-            byte[] bytes = mediaService.readOriginalBytes(input.hash());
-            return new LoadedImage(input, bytes, false, null);
-        } catch (Exception ex) {
-            return new LoadedImage(input, null, false, ex);
         }
     }
 
@@ -450,15 +408,33 @@ public class AnalysisJobWorker {
         return job != null && job.getStatus() == AnalysisJobStatus.RUNNING && workerId.equals(job.getLockedBy());
     }
 
+    private int effectiveBatchSize() {
+        return Math.max(1, Math.min(properties.getBatchSize(), 64));
+    }
+
     private Duration retryDelay(int attempts) {
         long mult = 1L << Math.min(Math.max(attempts - 1, 0), 10);
         long delay = Math.min(properties.getRetryBaseDelaySeconds() * mult, properties.getRetryMaxDelaySeconds());
         return Duration.ofSeconds(delay);
     }
 
+    private void sleepQuietly(long ms) {
+        if (ms <= 0) {
+            return;
+        }
+        try {
+            Thread.sleep(ms);
+        } catch (InterruptedException ex) {
+            Thread.currentThread().interrupt();
+        }
+    }
+
     private record JobInput(Long jobId, String hash, String fileName, String capability, String modelId) {
     }
 
-    private record LoadedImage(JobInput input, byte[] bytes, boolean missing, Exception readError) {
+    private record ReadyItem(JobInput input, byte[] bytes) {
+    }
+
+    private record PrefetchedBatch(String capability, String modelId, List<ReadyItem> items) {
     }
 }

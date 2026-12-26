@@ -34,6 +34,7 @@ public class HybridSearchRepository {
     private final MediaService mediaService;
 
     public record HardFilterCriteria(
+            String filename,
             Set<String> positiveTags,
             Set<String> negativeTags,
             String status,
@@ -44,7 +45,7 @@ public class HybridSearchRepository {
             Set<String> orientations
     ) {
         public static HardFilterCriteria empty() {
-            return new HardFilterCriteria(Set.of(), Set.of(), null, null, null, null, null, Set.of());
+            return new HardFilterCriteria(null, Set.of(), Set.of(), null, null, null, null, null, Set.of());
         }
     }
 
@@ -368,6 +369,11 @@ public class HybridSearchRepository {
     ) {
         if (filter == null) {
             return true;
+        }
+        if (StringUtils.hasText(filter.filename())) {
+            String fnLike = "%" + escapeLike(filter.filename().trim().toLowerCase()) + "%";
+            predicates.add("(LOWER(i.file_name) LIKE :filenameLike ESCAPE '\\' OR LOWER(i.title) LIKE :filenameLike ESCAPE '\\')");
+            params.addValue("filenameLike", fnLike);
         }
         if (StringUtils.hasText(filter.status())) {
             String norm = filter.status().trim().toUpperCase();

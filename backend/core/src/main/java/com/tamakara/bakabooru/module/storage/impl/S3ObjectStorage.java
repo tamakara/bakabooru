@@ -106,6 +106,23 @@ public class S3ObjectStorage implements ObjectStorage {
     }
 
     @Override
+    public byte[] readBytes(String key) throws IOException {
+        try (InputStream stream = client.getObject(GetObjectArgs.builder()
+                .bucket(bucket)
+                .object(key)
+                .build())) {
+            return stream.readAllBytes();
+        } catch (ErrorResponseException ex) {
+            if ("NoSuchKey".equals(ex.errorResponse().code())) {
+                throw new NoSuchElementException("对象不存在: " + key);
+            }
+            throw new IOException("S3 读取对象失败 [" + key + "]: " + ex.getMessage(), ex);
+        } catch (Exception ex) {
+            throw new IOException("S3 读取对象失败 [" + key + "]: " + ex.getMessage(), ex);
+        }
+    }
+
+    @Override
     public boolean exists(String key) {
         try {
             client.statObject(StatObjectArgs.builder().bucket(bucket).object(key).build());

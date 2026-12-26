@@ -26,6 +26,7 @@ public class SearchController {
     public SearchResultDto<ImageThumbnailDto> searchByImage(
             @RequestPart("file") MultipartFile file,
             @RequestParam(required = false, defaultValue = "0.0") Double threshold,
+            @RequestParam(required = false) String filename,
             @RequestParam(required = false) String tags,
             @RequestParam(required = false) String status,
             @RequestParam(required = false) Long minSize,
@@ -39,7 +40,7 @@ public class SearchController {
             @RequestParam(required = false, defaultValue = "24") Integer size
     ) throws IOException {
         return searchService.searchByImage(
-                file, threshold, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations, sort, randomSeed, page, size
+                file, threshold, filename, tags, status, minSize, maxSize, minLongEdge, maxLongEdge, orientations, sort, randomSeed, page, size
         );
     }
 

@@ -6,11 +6,14 @@ import java.util.List;
 
 @Data
 public class SearchRequestDto {
-    /** Unified omnibar query (natural language, filename, or keyword). */
+    /** Natural language query for semantic search. */
     private String query;
 
-    /** HYBRID (default when query present) | SEMANTIC | KEYWORD */
-    private String mode = "HYBRID";
+    /** SEMANTIC (default when query present) | HYBRID | KEYWORD */
+    private String mode = "SEMANTIC";
+
+    /** Optional filename/title substring filter (case-insensitive). */
+    private String filename;
 
     /** Optional space-separated tags filter: "tag1 tag2 -excludeTag" */
     private String tags;

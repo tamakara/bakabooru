@@ -5,6 +5,7 @@ export type SearchMode = 'HYBRID' | 'SEMANTIC' | 'KEYWORD'
 export type ImageOrientation = 'LANDSCAPE' | 'PORTRAIT' | 'SQUARE'
 
 export interface HardFilterParams {
+  filename?: string
   tags?: string
   status?: 'NORMAL' | 'ANALYZING' | 'ERROR'
   minSize?: number
@@ -54,6 +55,7 @@ export const searchApi = {
     params.set('threshold', String(threshold))
     params.set('page', String(page))
     params.set('size', String(size))
+    if (filters?.filename) params.set('filename', filters.filename)
     if (filters?.tags) params.set('tags', filters.tags)
     if (filters?.status) params.set('status', filters.status)
     if (filters?.minSize != null) params.set('minSize', String(filters.minSize))
