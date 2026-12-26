@@ -109,20 +109,8 @@ function handleReset() {
 </script>
 
 <template>
-  <div class="flex flex-col h-full min-h-0">
-    <!-- 顶部固定操作栏：搜索与重置常驻顶部，不会被下方筛选内容顶走 -->
-    <div class="p-3 border-b border-gray-200 dark:border-neutral-800 shrink-0 flex gap-2">
-      <n-button type="primary" size="small" class="flex-1" @click="handleSubmit">
-        <template #icon><n-icon><Search24Regular /></n-icon></template>
-        搜索
-      </n-button>
-      <n-button secondary size="small" class="flex-1" @click="handleReset">
-        <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
-        重置
-      </n-button>
-    </div>
-
-    <!-- 可滚动主体：1. 排序方式 → 2. 文本/以图搜图 → 3. 属性筛选 → 4. 标签筛选（均支持展开/折叠） -->
+  <div class="flex flex-col h-full min-h-0 overflow-hidden">
+    <!-- 可滚动主体：1. 排序方式 → 2. 内容检索 → 3. 属性筛选 → 4. 标签筛选（均支持展开/折叠） -->
     <div class="flex-1 min-h-0 overflow-y-auto px-3.5 py-2">
       <n-collapse v-model:expanded-names="galleryStore.expandedSections" display-directive="show">
         <!-- ① 排序方式 -->
@@ -328,6 +316,18 @@ function handleReset() {
           </div>
         </n-collapse-item>
       </n-collapse>
+    </div>
+
+    <!-- 底部固定操作栏：始终锚定在侧栏底部，不受上方内容滚动影响 -->
+    <div class="p-3 border-t border-gray-200 dark:border-neutral-800 shrink-0 flex gap-2">
+      <n-button type="primary" size="small" class="flex-1" @click="handleSubmit">
+        <template #icon><n-icon><Search24Regular /></n-icon></template>
+        搜索
+      </n-button>
+      <n-button secondary size="small" class="flex-1" @click="handleReset">
+        <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
+        重置
+      </n-button>
     </div>
   </div>
 </template>

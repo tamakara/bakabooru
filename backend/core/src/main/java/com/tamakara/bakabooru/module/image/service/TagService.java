@@ -23,8 +23,16 @@ public class TagService {
     @Transactional(readOnly = true)
     public List<TagDto> search(String query, int limit) {
         int safeLimit = Math.min(Math.max(1, limit), 50);
-        String q = query == null ? "" : query.trim();
-        return tagRepository.searchByPrefix(q, PageRequest.of(0, safeLimit)).stream()
+        String q = query == null ? "" : query.trim().toLowerCase(Locale.ROOT);
+        String escaped = q.replace("\\", "\\\\").replace("%", "\\%").replace("_", "\\_");
+        return tagRepository.searchByKeyword(
+                        q,
+                        escaped + "%",
+                        "%\\_" + escaped + "%",
+                        "%(" + escaped + "%",
+                        "%" + escaped + "%",
+                        PageRequest.of(0, safeLimit)
+                ).stream()
                 .map(t -> new TagDto(t.getId(), t.getName(), t.getType()))
                 .toList();
     }

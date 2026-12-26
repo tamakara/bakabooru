@@ -429,7 +429,7 @@ function handleNextDetail() {
       :collapsed-width="0"
       :collapsed="collapsed"
       @update:collapsed="(v) => (collapsed = v)"
-      :native-scrollbar="false"
+      content-style="height: 100%; overflow: hidden;"
       :class="isMobile ? 'z-50 absolute h-full shadow-xl' : 'z-10'"
       :width="280"
     >
