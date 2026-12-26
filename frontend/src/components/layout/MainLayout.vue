@@ -9,6 +9,7 @@ import {
   NLayoutContent,
   NLayoutHeader,
   NMenu,
+  NTooltip,
   type MenuOption,
   useMessage,
 } from 'naive-ui'
@@ -82,18 +83,18 @@ function handleLogout() {
 </script>
 
 <template>
-  <n-layout class="h-screen">
-    <n-layout-header v-if="!isStandaloneRoute" bordered class="h-14 flex items-center px-4 justify-between">
-      <div class="flex items-center shrink-0 mr-4">
-        <router-link to="/gallery" class="text-lg font-bold tracking-tight no-underline text-inherit">
+  <n-layout class="h-[100dvh]">
+    <n-layout-header v-if="!isStandaloneRoute" bordered class="h-14 flex items-center px-4 justify-between gap-4">
+      <div class="flex items-center min-w-0">
+        <router-link to="/gallery" class="text-base sm:text-lg font-bold tracking-tight no-underline text-inherit truncate">
           {{ appConfig.siteTitle }}
         </router-link>
       </div>
 
-      <div class="hidden sm:flex flex-1 min-w-0 items-center justify-end">
+      <div class="hidden sm:flex flex-1 min-w-0 items-center justify-end gap-2">
         <n-menu mode="horizontal" :options="menuOptions" :value="String(route.name)" responsive />
 
-        <div class="flex items-center ml-3 gap-1.5">
+        <div class="flex items-center pl-2 border-l border-gray-200 dark:border-neutral-800 gap-1.5">
           <n-dropdown trigger="click" :options="uploadOptions" @select="handleUploadMenu">
             <n-button size="small" secondary type="primary">
               <template #icon><n-icon><UploadIcon /></n-icon></template>
@@ -101,28 +102,38 @@ function handleLogout() {
             </n-button>
           </n-dropdown>
 
-          <n-button circle quaternary @click="themeStore.toggleTheme" aria-label="切换主题">
-            <template #icon>
-              <n-icon>
-                <MoonIcon v-if="themeStore.isDark" />
-                <SunIcon v-else />
-              </n-icon>
+          <n-tooltip trigger="hover">
+            <template #trigger>
+              <n-button circle quaternary size="small" @click="themeStore.toggleTheme" aria-label="切换主题">
+                <template #icon>
+                  <n-icon>
+                    <MoonIcon v-if="themeStore.isDark" />
+                    <SunIcon v-else />
+                  </n-icon>
+                </template>
+              </n-button>
             </template>
-          </n-button>
+            {{ themeStore.isDark ? '切换浅色模式' : '切换深色模式' }}
+          </n-tooltip>
 
-          <n-button v-if="appConfig.passwordSet" circle quaternary @click="handleLogout" aria-label="退出登录">
-            <template #icon><n-icon><LogoutIcon /></n-icon></template>
-          </n-button>
+          <n-tooltip v-if="appConfig.passwordSet" trigger="hover">
+            <template #trigger>
+              <n-button circle quaternary size="small" @click="handleLogout" aria-label="退出登录">
+                <template #icon><n-icon><LogoutIcon /></n-icon></template>
+              </n-button>
+            </template>
+            退出登录
+          </n-tooltip>
         </div>
       </div>
 
       <div class="sm:hidden flex items-center gap-1.5">
         <n-dropdown trigger="click" :options="uploadOptions" @select="handleUploadMenu">
-          <n-button circle quaternary>
+          <n-button circle quaternary size="small" aria-label="上传图片">
             <template #icon><n-icon><UploadIcon /></n-icon></template>
           </n-button>
         </n-dropdown>
-        <n-button circle quaternary @click="themeStore.toggleTheme">
+        <n-button circle quaternary size="small" @click="themeStore.toggleTheme" aria-label="切换主题">
           <template #icon>
             <n-icon>
               <MoonIcon v-if="themeStore.isDark" />
@@ -130,11 +141,11 @@ function handleLogout() {
             </n-icon>
           </template>
         </n-button>
-        <n-button v-if="appConfig.passwordSet" circle quaternary @click="handleLogout">
+        <n-button v-if="appConfig.passwordSet" circle quaternary size="small" @click="handleLogout" aria-label="退出登录">
           <template #icon><n-icon><LogoutIcon /></n-icon></template>
         </n-button>
         <n-dropdown trigger="click" :options="menuOptions">
-          <n-button text style="font-size: 22px">
+          <n-button text style="font-size: 20px" aria-label="导航菜单">
             <n-icon><MenuIcon /></n-icon>
           </n-button>
         </n-dropdown>
@@ -146,7 +157,7 @@ function handleLogout() {
 
     <n-layout-content
       class="bg-gray-50 dark:bg-neutral-950"
-      :style="isStandaloneRoute ? 'height: 100vh' : 'height: calc(100vh - 56px)'"
+      :style="isStandaloneRoute ? 'height: 100dvh' : 'height: calc(100dvh - 56px)'"
     >
       <div class="h-full overflow-hidden">
         <router-view />

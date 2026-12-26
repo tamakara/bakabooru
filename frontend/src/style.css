@@ -2,9 +2,47 @@
 @tailwind components;
 @tailwind utilities;
 
-html, body, #app {
+html,
+body,
+#app {
   height: 100%;
   margin: 0;
   padding: 0;
   overflow: hidden;
+  touch-action: pan-x pan-y;
+}
+
+/* Full-width evenly distributed Naive UI radio button group without breaking internal splitors */
+.radio-group-full {
+  display: flex !important;
+  width: 100%;
+}
+
+.radio-group-full > .n-radio-button {
+  flex: 1 1 0%;
+  min-width: 0;
+  padding-left: 8px !important;
+  padding-right: 8px !important;
+  justify-content: center;
+  text-align: center;
+  white-space: nowrap;
+}
+
+/* Subtle cross-platform scrollbars */
+::-webkit-scrollbar {
+  width: 6px;
+  height: 6px;
+}
+
+::-webkit-scrollbar-track {
+  background: transparent;
+}
+
+::-webkit-scrollbar-thumb {
+  background: rgba(128, 128, 128, 0.32);
+  border-radius: 3px;
+}
+
+::-webkit-scrollbar-thumb:hover {
+  background: rgba(128, 128, 128, 0.52);
 }

@@ -63,13 +63,13 @@ function dismiss() {
 </script>
 
 <template>
-  <div v-if="visible" class="fixed bottom-4 right-4 z-40 w-80 max-w-[calc(100vw-2rem)]">
+  <div v-if="visible" class="fixed bottom-14 right-3 sm:right-4 z-40 w-80 max-w-[calc(100vw-1.5rem)]">
     <n-card size="small" class="shadow-lg" content-style="padding: 10px 12px;">
       <div class="flex cursor-pointer items-center justify-between select-none" @click="expanded = !expanded">
         <div class="flex items-center gap-2 text-xs font-medium min-w-0">
           <span
             v-if="uploadStore.isUploading || aiActive > 0"
-            class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-blue-500"
+            class="h-2 w-2 shrink-0 animate-pulse rounded-full bg-emerald-500"
           />
           <span v-else-if="aiFailed > 0 || uploadStore.errors.length > 0" class="h-2 w-2 shrink-0 rounded-full bg-amber-500" />
           <span v-else class="h-2 w-2 shrink-0 rounded-full bg-gray-400" />

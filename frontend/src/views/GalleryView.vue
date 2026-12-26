@@ -15,18 +15,21 @@ import {
   NLayoutSider,
   NSelect,
   NSpin,
+  NTag,
+  NTooltip,
   useDialog,
   useMessage,
 } from 'naive-ui'
 import { CheckmarkCircle24Filled } from '@vicons/fluent'
 import {
   Checkbox,
-  CloseCircleOutline,
+  ChevronDownOutline,
   DownloadOutline,
   EyeOutline,
   FilterOutline,
   HardwareChipOutline,
   PricetagOutline,
+  RefreshOutline,
   SearchOutline,
   SquareOutline,
   TrashOutline,
@@ -142,6 +145,28 @@ function handleFindSimilar(source: { id: number; title: string; thumbnailUrl: st
   activeQuery.value = { kind: 'SIMILAR', sourceImage: source, threshold: 0.0, seed: uuidv4() }
 }
 
+function handleSearchByTag(tagName: string) {
+  formState.value = {
+    ...formState.value,
+    query: '',
+    tags: `${tagName} `,
+  }
+  searchTab.value = 'TEXT'
+  handleSearchText()
+}
+
+const statusLabelMap: Record<string, string> = {
+  NORMAL: '正常',
+  ANALYZING: '分析中',
+  ERROR: '异常',
+}
+
+const hasActiveTextFilter = computed(() => {
+  if (activeQuery.value.kind !== 'TEXT') return false
+  const f = activeQuery.value.form
+  return Boolean(f.query.trim() || f.tags.trim() || f.status)
+})
+
 function handleReset() {
   formState.value = {
     query: '',
@@ -226,6 +251,9 @@ const contextImage = ref<ImageThumbnailDto | null>(null)
 
 function handleContextMenu(e: MouseEvent, img: ImageThumbnailDto) {
   e.preventDefault()
+  if (!selectedIds.value.has(img.id)) {
+    toggleSelection(img.id)
+  }
   showDropdown.value = false
   nextTick().then(() => {
     dropdownX.value = e.clientX
@@ -239,6 +267,23 @@ function renderIcon(icon: unknown) {
   return () => h(NIcon, null, { default: () => h(icon as never) })
 }
 
+const batchActionOptions = computed(() => {
+  const count = selectedIds.value.size
+  const opts: Array<Record<string, unknown>> = []
+  if (!isAllSelected.value && images.value.length > 0) {
+    opts.push({ label: '全选本页', key: 'select-all', icon: renderIcon(CheckmarkCircle24Filled) })
+    opts.push({ type: 'divider', key: 'd-select' })
+  }
+  opts.push(
+    { label: `批量下载 (${count})`, key: 'batch-download', icon: renderIcon(DownloadOutline) },
+    { label: `批量重算标签 (${count})`, key: 'batch-tags', icon: renderIcon(PricetagOutline) },
+    { label: `批量重算向量 (${count})`, key: 'batch-vectors', icon: renderIcon(HardwareChipOutline) },
+    { type: 'divider', key: 'd-danger' },
+    { label: `批量删除 (${count})`, key: 'batch-delete', icon: renderIcon(TrashOutline) },
+  )
+  return opts
+})
+
 const dropdownOptions = computed(() => [
   { label: '查看详情', key: 'view', icon: renderIcon(EyeOutline) },
   { label: '查找相似图片', key: 'similar', icon: renderIcon(SearchOutline) },
@@ -250,6 +295,14 @@ const dropdownOptions = computed(() => [
   { label: '下载图片', key: 'download', icon: renderIcon(DownloadOutline) },
   { label: '删除图片', key: 'delete', icon: renderIcon(TrashOutline) },
 ])
+
+function handleBatchMenuSelect(key: string) {
+  if (key === 'select-all') toggleSelectAll()
+  else if (key === 'batch-download') handleBatchDownload()
+  else if (key === 'batch-tags') handleBatchTags()
+  else if (key === 'batch-vectors') handleBatchVectors()
+  else if (key === 'batch-delete') handleBatchDelete()
+}
 
 function handleDropdownSelect(key: string) {
   showDropdown.value = false
@@ -457,58 +510,93 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
     <div v-if="isMobile && !collapsed" class="absolute inset-0 bg-black/50 z-40" @click="collapsed = true" />
 
     <n-layout class="h-full w-full min-h-0 min-w-0" content-style="display: flex; flex-direction: column; height: 100%;">
-      <!-- 顶部工具栏（还原原版清爽交互） -->
-      <n-layout-header bordered class="px-3 py-2.5 flex justify-between items-center gap-2">
-        <div class="flex items-center gap-2 min-w-0">
+      <!-- 顶部工具栏（极简布局，移动端零重叠；批量操作收拢至右键菜单与下拉菜单） -->
+      <n-layout-header bordered class="px-3.5 py-2 flex justify-between items-center gap-2 min-h-[48px]">
+        <div class="flex items-center gap-2 min-w-0 flex-1">
+          <n-tooltip trigger="hover">
+            <template #trigger>
+              <n-button quaternary circle size="small" @click="collapsed = !collapsed" aria-label="展开/折叠筛选栏">
+                <template #icon><n-icon><FilterOutline /></n-icon></template>
+              </n-button>
+            </template>
+            {{ collapsed ? '展开检索栏' : '收起检索栏' }}
+          </n-tooltip>
+
           <template v-if="isSelectionMode">
-            <n-button circle secondary size="small" @click="clearSelection">
-              <template #icon><n-icon><CloseCircleOutline /></n-icon></template>
-            </n-button>
-            <span class="text-sm font-medium whitespace-nowrap">已选中 {{ selectedIds.size }} 项</span>
+            <span class="text-sm font-medium whitespace-nowrap tabular-nums">已选 {{ selectedIds.size }} 项</span>
           </template>
           <template v-else>
-            <n-button quaternary circle size="small" @click="collapsed = !collapsed" aria-label="展开/折叠筛选栏">
-              <template #icon><n-icon><FilterOutline /></n-icon></template>
-            </n-button>
-
-            <div v-if="activeQuery.kind === 'SIMILAR'" class="flex items-center gap-2 text-xs truncate">
+            <div v-if="activeQuery.kind === 'SIMILAR'" class="flex items-center gap-2 text-xs min-w-0">
               <img :src="activeQuery.sourceImage.thumbnailUrl" class="h-6 w-6 rounded object-cover shrink-0" />
               <span class="truncate">相似图片：{{ activeQuery.sourceImage.title }}</span>
               <n-button size="tiny" secondary @click="handleReset">返回全部</n-button>
             </div>
-            <div v-else-if="activeQuery.kind === 'IMAGE'" class="flex items-center gap-2 text-xs truncate">
+            <div v-else-if="activeQuery.kind === 'IMAGE'" class="flex items-center gap-2 text-xs min-w-0">
               <span class="truncate">以图搜图：{{ activeQuery.file.name }}</span>
               <n-button size="tiny" secondary @click="handleReset">返回全部</n-button>
+            </div>
+            <div v-else-if="hasActiveTextFilter && activeQuery.kind === 'TEXT'" class="flex items-center gap-1.5 min-w-0 overflow-hidden">
+              <n-tag v-if="activeQuery.form.query.trim()" size="small" :bordered="false" type="info" class="min-w-0 max-w-[140px] sm:max-w-[180px]">
+                <span class="truncate block">{{ activeQuery.form.query.trim() }}</span>
+              </n-tag>
+              <n-tag v-if="activeQuery.form.tags.trim()" size="small" :bordered="false" type="success" class="hidden sm:inline-flex min-w-0 max-w-[180px]">
+                <span class="truncate block"># {{ activeQuery.form.tags.trim() }}</span>
+              </n-tag>
+              <n-tag v-if="activeQuery.form.status" size="small" :bordered="false" class="hidden md:inline-flex shrink-0">
+                状态：{{ statusLabelMap[activeQuery.form.status] || activeQuery.form.status }}
+              </n-tag>
+              <n-button size="tiny" quaternary class="shrink-0" @click="handleReset">清除筛选</n-button>
             </div>
           </template>
         </div>
 
-        <div class="flex flex-wrap justify-end gap-1.5 shrink-0">
-          <n-button size="small" secondary @click="toggleSelectAll">
-            {{ isAllSelected ? '取消全选' : '全选' }}
+        <div class="flex items-center justify-end gap-1.5 shrink-0">
+          <n-dropdown
+            v-if="isSelectionMode"
+            trigger="click"
+            placement="bottom-end"
+            :options="batchActionOptions"
+            @select="handleBatchMenuSelect"
+          >
+            <n-button size="small" type="primary" secondary>
+              批量操作
+              <template #icon><n-icon><ChevronDownOutline /></n-icon></template>
+            </n-button>
+          </n-dropdown>
+
+          <n-button
+            v-if="isSelectionMode"
+            size="small"
+            secondary
+            @click="clearSelection"
+          >
+            退出选中
           </n-button>
-          <n-button size="small" type="info" secondary :disabled="!isSelectionMode" @click="handleBatchDownload">
-            <template #icon><n-icon><DownloadOutline /></n-icon></template>
-            下载
+
+          <n-button
+            v-else
+            size="small"
+            secondary
+            :disabled="images.length === 0"
+            @click="toggleSelectAll"
+          >
+            全选
           </n-button>
-          <n-button size="small" type="primary" secondary :disabled="!isSelectionMode" @click="handleBatchTags">
-            <template #icon><n-icon><PricetagOutline /></n-icon></template>
-            生成标签
-          </n-button>
-          <n-button size="small" type="primary" secondary :disabled="!isSelectionMode" @click="handleBatchVectors">
-            <template #icon><n-icon><HardwareChipOutline /></n-icon></template>
-            计算向量
-          </n-button>
-          <n-button size="small" type="error" secondary :disabled="!isSelectionMode" @click="handleBatchDelete">
-            <template #icon><n-icon><TrashOutline /></n-icon></template>
-            删除
-          </n-button>
+
+          <n-tooltip v-if="!isSelectionMode" trigger="hover">
+            <template #trigger>
+              <n-button size="small" quaternary circle :loading="isLoading" @click="refetch()" aria-label="刷新列表">
+                <template #icon><n-icon><RefreshOutline /></n-icon></template>
+              </n-button>
+            </template>
+            刷新
+          </n-tooltip>
         </div>
       </n-layout-header>
 
       <!-- 主图库网格 -->
-      <n-layout-content :native-scrollbar="false" content-style="padding: 16px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
-        <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="mb-4">
+      <n-layout-content :native-scrollbar="false" content-style="padding: 10px;" class="flex-1 w-full min-h-0 min-w-0 overflow-hidden">
+        <n-alert v-if="data?.degraded && data.degradedReason" type="warning" closable class="mb-3">
           {{ data.degradedReason }}
         </n-alert>
 
@@ -522,13 +610,13 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
 
         <div
           v-else
-          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-4"
+          class="grid w-full min-w-0 grid-cols-2 sm:grid-cols-3 md:grid-cols-3 lg:grid-cols-4 xl:grid-cols-5 2xl:grid-cols-6 gap-1.5 sm:gap-2"
         >
           <div
             v-for="image in images"
             :key="image.id"
-            class="relative group min-w-0 cursor-pointer rounded-lg overflow-hidden shadow-sm hover:shadow-md transition-shadow bg-gray-200 dark:bg-neutral-800 aspect-square border-2"
-            :class="selectedIds.has(image.id) ? 'border-emerald-500 ring-2 ring-emerald-500/30' : 'border-transparent'"
+            class="relative group min-w-0 cursor-pointer rounded-[2px] overflow-hidden bg-gray-200 dark:bg-neutral-800 aspect-square transition-shadow"
+            :class="selectedIds.has(image.id) ? 'ring-2 ring-emerald-500' : 'hover:shadow-md'"
             @click="handleImageClick($event, image)"
             @pointerdown="handlePointerDown(image)"
             @pointerup="handlePointerUp"
@@ -539,7 +627,7 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
               :src="image.thumbnailUrl"
               :alt="image.title || 'image'"
               class="w-full h-full object-cover transition-transform duration-200 select-none"
-              :class="{ 'scale-90': selectedIds.has(image.id) }"
+              :class="selectedIds.has(image.id) ? 'scale-[0.94] rounded-[2px]' : 'group-hover:scale-[1.03]'"
               loading="lazy"
               decoding="async"
               draggable="false"
@@ -591,11 +679,13 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
         </div>
       </n-layout-content>
 
-      <!-- 底部分页栏（原版风格） -->
-      <n-layout-footer bordered class="px-4 py-2.5">
-        <div class="flex justify-center items-center gap-3">
+      <!-- 底部分页栏 -->
+      <n-layout-footer bordered class="px-3 py-2">
+        <div class="flex flex-wrap justify-center items-center gap-2 sm:gap-3">
           <n-button size="small" secondary :disabled="!hasPrevPage || isLoading" @click="page -= 1">上一页</n-button>
-          <span class="text-xs text-gray-500">第 {{ page }} 页 · {{ data?.elapsedMs ?? 0 }} ms</span>
+          <span class="text-xs text-gray-500 tabular-nums whitespace-nowrap">
+            第 {{ page }} 页<span class="hidden sm:inline"> · 本页 {{ images.length }} 张 · {{ data?.elapsedMs ?? 0 }} ms</span>
+          </span>
           <n-button size="small" secondary :disabled="!hasNextPage || isLoading" @click="page += 1">下一页</n-button>
           <n-select
             v-model:value="pageSize"
@@ -618,6 +708,7 @@ onUnmounted(() => window.removeEventListener('paste', onGlobalPaste))
       @prev="handlePrevDetail"
       @next="handleNextDetail"
       @find-similar="handleFindSimilar"
+      @search-tag="handleSearchByTag"
       @refresh="refetch"
     />
 

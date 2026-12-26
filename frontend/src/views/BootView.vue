@@ -114,13 +114,13 @@ async function handleRetry() {
 </script>
 
 <template>
-  <div class="h-screen w-full flex items-center justify-center bg-gray-50 dark:bg-neutral-950 p-4">
-    <n-card class="w-full max-w-lg shadow-lg" size="large" bordered>
+  <div class="h-full w-full overflow-y-auto flex items-center justify-center bg-gray-50 dark:bg-neutral-950 p-4">
+    <n-card class="w-full max-w-lg shadow-lg my-auto" size="large" bordered>
       <template #header>
         <div class="flex items-center justify-between gap-3">
-          <div>
-            <h1 class="text-xl font-bold">{{ phaseTitle }}</h1>
-            <p class="mt-1 text-xs font-normal text-gray-500">{{ appConfig.siteTitle }}</p>
+          <div class="min-w-0">
+            <h1 class="text-xl font-bold m-0 truncate">{{ phaseTitle }}</h1>
+            <p class="mt-1 mb-0 text-xs font-normal text-gray-500 truncate">{{ appConfig.siteTitle }}</p>
           </div>
           <n-spin v-if="status?.phase !== 'FAILED' && status?.phase !== 'READY'" size="small" />
           <n-icon v-else-if="status?.phase === 'READY'" :size="24" class="text-green-600" :component="CheckmarkCircleOutline" />

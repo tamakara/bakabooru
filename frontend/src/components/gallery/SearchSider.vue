@@ -74,6 +74,9 @@ function setSearchImage(file: File | null) {
   if (file) {
     imagePreviewUrl.value = URL.createObjectURL(file)
   }
+  if (fileInputRef.value && !file) {
+    fileInputRef.value.value = ''
+  }
 }
 
 function handleFileInput(e: Event) {
@@ -137,8 +140,8 @@ function handleReset() {
 
 <template>
   <div class="flex flex-col h-full">
-    <div class="p-4 border-b border-gray-200 dark:border-neutral-800">
-      <h2 class="text-lg font-medium m-0">搜索</h2>
+    <div class="px-4 py-3.5 border-b border-gray-200 dark:border-neutral-800 flex items-center justify-between">
+      <h2 class="text-base font-semibold m-0">检索与筛选</h2>
     </div>
 
     <div class="flex-1 overflow-y-auto p-4">
@@ -148,7 +151,7 @@ function handleReset() {
         :value="searchTab"
         @update:value="(v) => emit('update:searchTab', v)"
       >
-        <n-tab-pane name="TEXT" tab="搜索">
+        <n-tab-pane name="TEXT" tab="文本 / 标签">
           <n-form label-placement="top" :show-feedback="false" class="mt-4">
             <n-space vertical :size="16">
               <n-form-item label="语义 / 关键词">
@@ -156,7 +159,7 @@ function handleReset() {
                   :value="form.query"
                   type="textarea"
                   :autosize="{ minRows: 2, maxRows: 5 }"
-                  placeholder="描述图片特征、标题或文件名..."
+                  placeholder="描述画面内容、标题或文件名..."
                   clearable
                   @update:value="(v) => patch({ query: v })"
                   @keydown.enter.exact.prevent="handleSubmit"
@@ -164,7 +167,20 @@ function handleReset() {
                 />
               </n-form-item>
 
-              <n-form-item label="标签">
+              <n-form-item label="检索模式">
+                <n-radio-group
+                  :value="form.mode"
+                  size="small"
+                  class="radio-group-full"
+                  @update:value="(v) => patch({ mode: v })"
+                >
+                  <n-radio-button value="HYBRID">混合</n-radio-button>
+                  <n-radio-button value="SEMANTIC">语义</n-radio-button>
+                  <n-radio-button value="KEYWORD">关键词</n-radio-button>
+                </n-radio-group>
+              </n-form-item>
+
+              <n-form-item label="标签筛选">
                 <TagSearchInput
                   :value="form.tags"
                   placeholder="空格分隔，-排除"
@@ -174,31 +190,18 @@ function handleReset() {
                 />
               </n-form-item>
 
-              <n-form-item label="检索模式">
-                <n-radio-group
-                  :value="form.mode"
-                  size="small"
-                  class="w-full grid grid-cols-3"
-                  @update:value="(v) => patch({ mode: v })"
-                >
-                  <n-radio-button value="HYBRID" class="text-center">混合</n-radio-button>
-                  <n-radio-button value="SEMANTIC" class="text-center">语义</n-radio-button>
-                  <n-radio-button value="KEYWORD" class="text-center">关键词</n-radio-button>
-                </n-radio-group>
-              </n-form-item>
-
               <n-form-item label="图片状态">
                 <n-select
                   :value="form.status"
                   :options="statusOptions"
-                  placeholder="全部"
+                  placeholder="全部状态"
                   clearable
                   size="small"
                   @update:value="(v) => patch({ status: v })"
                 />
               </n-form-item>
 
-              <div class="grid grid-cols-2 gap-2">
+              <div class="grid grid-cols-2 gap-2.5 items-end">
                 <n-form-item label="排序依据">
                   <n-select
                     :value="form.sortBy"
@@ -208,10 +211,12 @@ function handleReset() {
                   />
                 </n-form-item>
 
-                <n-form-item label="顺序">
+                <n-form-item label="排序方向">
                   <n-radio-group
                     :value="form.sortDirection"
                     size="small"
+                    class="radio-group-full"
+                    :disabled="form.sortBy === 'random'"
                     @update:value="(v) => patch({ sortDirection: v })"
                   >
                     <n-radio-button value="ASC">升序</n-radio-button>
@@ -228,20 +233,34 @@ function handleReset() {
             <n-space vertical :size="16">
               <n-form-item label="参考图片">
                 <div
-                  class="w-full min-h-[176px] flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-300 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900 p-3 cursor-pointer text-center transition-colors hover:border-gray-400 dark:hover:border-neutral-500"
+                  class="relative w-full min-h-[184px] flex flex-col items-center justify-center rounded-lg border-2 border-dashed border-gray-300 dark:border-neutral-700 bg-gray-50 dark:bg-neutral-900 p-3 cursor-pointer text-center transition-colors hover:border-emerald-500/60"
                   @click="fileInputRef?.click()"
                   @dragover.prevent
                   @drop.prevent.stop="handleDrop"
                 >
-                  <img
-                    v-if="imagePreviewUrl"
-                    :src="imagePreviewUrl"
-                    alt="参考图"
-                    class="max-h-40 max-w-full rounded object-contain"
-                  />
+                  <template v-if="imagePreviewUrl">
+                    <img
+                      :src="imagePreviewUrl"
+                      alt="参考图"
+                      class="max-h-44 max-w-full rounded object-contain"
+                    />
+                    <n-button
+                      circle
+                      size="tiny"
+                      type="default"
+                      class="!absolute top-2 right-2 shadow"
+                      aria-label="清除参考图"
+                      @click.stop="setSearchImage(null)"
+                    >
+                      <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
+                    </n-button>
+                    <n-text depth="3" class="text-[11px] mt-2 truncate max-w-full">
+                      {{ imageFile?.name }}
+                    </n-text>
+                  </template>
                   <template v-else>
-                    <n-icon size="38" :depth="3" class="mb-2"><Archive24Regular /></n-icon>
-                    <n-text depth="3" class="text-xs">点击、拖拽或 Ctrl+V 粘贴参考图</n-text>
+                    <n-icon size="36" :depth="3" class="mb-2"><Archive24Regular /></n-icon>
+                    <n-text depth="3" class="text-xs">点击选择、拖入或 Ctrl+V 粘贴参考图</n-text>
                   </template>
                   <input ref="fileInputRef" type="file" accept="image/*" class="hidden" @change="handleFileInput" />
                 </div>
@@ -256,9 +275,11 @@ function handleReset() {
                     :step="0.05"
                     :format-tooltip="(v) => `${Math.round(v * 100)}%`"
                   />
-                  <div class="flex justify-between text-xs text-gray-500 mt-1">
+                  <div class="flex justify-between text-xs text-gray-500 mt-1 tabular-nums">
                     <span>0%</span>
-                    <span>{{ Math.round(imageThreshold * 100) }}%</span>
+                    <span class="font-medium text-emerald-600 dark:text-emerald-400">
+                      ≥ {{ Math.round(imageThreshold * 100) }}%
+                    </span>
                     <span>95%</span>
                   </div>
                 </div>
@@ -274,7 +295,7 @@ function handleReset() {
         <template #icon><n-icon><Search24Regular /></n-icon></template>
         搜索
       </n-button>
-      <n-button class="flex-1" @click="handleReset">
+      <n-button secondary class="flex-1" @click="handleReset">
         <template #icon><n-icon><Dismiss24Regular /></n-icon></template>
         重置
       </n-button>
